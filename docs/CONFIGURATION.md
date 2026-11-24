@@ -40,6 +40,9 @@ Resolution: defaults, optional `--profile`, repeatable `--config` files, repeata
 | `sleepless.mode` | `unchanged`, `always-on`, `normal`; power changes require selecting `sleepless.power` |
 | `network.join` | Explicitly allow joining a tailnet; default false. A Running identity is preserved. Other existing states require manual recovery. |
 | `network.login_server` | Optional HTTPS Headscale origin; empty uses Tailscale's default on initial enrollment |
+| `pstack.t3_pstack_source`, `opencode_pstack_repo`, `cursor_plugins_repo` | Opt-in (`--only pstack`) plugin/port sources for T3 Code, OpenCode, Cursor, and standalone Antigravity CLI |
+| `pstack.session_hook`, `claude_todo_tools`, `show_skills_in_slash_menu`, `overwrite_models` | Enable Poteto Mode `SessionStart` routing (`models.md`), Claude Tasks rows in T3 UI (`CLAUDE_CODE_ENABLE_TODO_TOOLS=1`), T3 slash-menu skill discovery, and whether to overwrite an existing `~/.config/t3-pstack/models.md` |
+| `pstack.models.*` | Target `<providerInstanceId>/<modelId> [options]` strings/lists for `default`, `swarm_workers`, `panel`, and `judges` in `~/.config/t3-pstack/models.md` |
 
 `--only base,storage.audit` selects packages/components; `--tools codex,t3code` is shorthand for individual dev-tool selectors. Component selection replaces the default package list for this invocation. Prerequisites are not silently expanded: e.g. a Codex-only installation needs Node already available; `storage.limits` needs a native T3 agent slice, created by starting an agent.
 

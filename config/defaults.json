@@ -92,5 +92,34 @@
   "network": {
     "login_server": "",
     "join": false
+  },
+  "pstack": {
+    "components": [
+      "t3",
+      "t3-ux",
+      "opencode",
+      "cursor",
+      "antigravity-cli"
+    ],
+    "t3_pstack_source": "github:chhoumann/t3-pstack",
+    "opencode_pstack_repo": "https://github.com/devalade/pstack-opencode.git",
+    "cursor_plugins_repo": "https://github.com/cursor/plugins.git",
+    "session_hook": true,
+    "claude_todo_tools": true,
+    "show_skills_in_slash_menu": true,
+    "overwrite_models": false,
+    "models": {
+      "default": "claudeAgent/claude-opus-5-5 effort=high",
+      "swarm_workers": "claudeAgent/claude-opus-5-5 effort=high",
+      "panel": [
+        "claudeAgent/claude-fable-5-2 effort=high",
+        "claudeAgent/claude-opus-5-5 effort=high",
+        "antigravity/gemini-4-neon thought_level=xhigh"
+      ],
+      "judges": [
+        "claudeAgent/claude-opus-5-5 effort=high",
+        "antigravity/gemini-4-neon thought_level=xhigh"
+      ]
+    }
   }
 }

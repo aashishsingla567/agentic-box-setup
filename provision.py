@@ -21,11 +21,12 @@ COMPONENTS = {
  'base': ('packages','node'), 'dev-tools': TOOLS, 'runtime': ('proxy','t3'),
  'startup': ('ssh','home','workspace','health'), 'storage': ('audit','system','limits'),
  'sleepless': ('cli','power'), 'rig-panel': ('ui',),
+ 'pstack': ('t3','t3-ux','opencode','cursor','antigravity-cli'),
 }
 STAGES = {'base': ('install',), 'dev-tools': ('install','verify'),
           'runtime': ('install','configure','verify'), 'startup': ('configure','verify'),
           'storage': ('configure','verify'), 'sleepless': ('configure','verify'),
-          'rig-panel': ('install','verify')}
+          'rig-panel': ('install','verify'), 'pstack': ('install','configure','verify')}
 OS_CHOICES = {
  'linuxmint': ('Linux Mint 22.3 Cinnamon', 'https://linuxmint.com/download.php'),
  'ubuntu': ('Ubuntu 24.04 LTS desktop/server', 'https://ubuntu.com/download'),
@@ -103,6 +104,22 @@ def validate(cfg):
     server=cfg['network']['login_server']
     if not isinstance(server,str) or server and not re.fullmatch(r'https://[A-Za-z0-9.:-]+/?',server):raise ValueError('login_server must be an HTTPS origin')
     if not isinstance(cfg['startup']['authorized_keys'],str) or not cfg['startup']['authorized_keys']:raise ValueError('authorized_keys must be a path')
+    pstack=cfg['pstack']
+    for key in ('session_hook','claude_todo_tools','show_skills_in_slash_menu','overwrite_models'):
+        if type(pstack[key]) is not bool:raise ValueError('pstack.'+key+' must be a boolean')
+    for key in ('t3_pstack_source','opencode_pstack_repo','cursor_plugins_repo'):
+        val=pstack[key]
+        if not isinstance(val,str) or not val.strip() or any(ch.isspace() for ch in val):raise ValueError('Invalid pstack.'+key)
+    models=pstack['models']
+    expected_model_keys={'default','swarm_workers','panel','judges'}
+    if not isinstance(models,dict) or set(models)!=expected_model_keys:raise ValueError('pstack.models must define default, swarm_workers, panel, judges')
+    for key in ('default','swarm_workers'):
+        val=models[key]
+        if not isinstance(val,str) or not val.strip() or '\n' in val or '\r' in val:raise ValueError('Invalid pstack.models.'+key)
+    for key in ('panel','judges'):
+        vals=models[key]
+        if not isinstance(vals,list) or not vals or any(not isinstance(v,str) or not v.strip() or '\n' in v or '\r' in v for v in vals):
+            raise ValueError('Invalid pstack.models.'+key)
     return cfg
 
 
@@ -185,7 +202,7 @@ def execute_step(step,cfg,env,runner=subprocess.run):
     if p=='dev-tools':
         if stage=='install':argv=['bash',str(ROOT/'packages/dev-tools/tools'/f'{c}.sh')]
         else:argv=['/usr/bin/python3',str(ROOT/'packages/base/configure.py'),'verify-tool',c]
-    elif p in ('base','runtime','storage','sleepless','rig-panel'):
+    elif p in ('base','runtime','storage','sleepless','rig-panel','pstack'):
         argv=['/usr/bin/python3',str(ROOT/'packages'/p/'configure.py'),stage,c]
     else:
         argv=['/usr/bin/python3',str(ROOT/'packages/startup/configure.py'),stage,c]
