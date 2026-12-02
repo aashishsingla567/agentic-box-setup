@@ -1,0 +1,10 @@
+[Unit]
+Description=Update CLIProxyAPI to the latest release when the proxy is idle
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/devbox proxy update
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=7h
+Nice=10

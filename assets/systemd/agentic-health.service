@@ -1,0 +1,9 @@
+[Unit]
+Description=Check agentic machine boot readiness
+After=cli-proxy-api.service t3code.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/environment.d/cliproxy.conf
+ExecStart=%h/.local/bin/devbox health --wait 45
+TimeoutStartSec=60

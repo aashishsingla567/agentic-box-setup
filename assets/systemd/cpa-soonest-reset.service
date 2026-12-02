@@ -1,0 +1,7 @@
+[Unit]
+Description=Rank CLIProxyAPI Claude accounts by soonest weekly reset
+After=cli-proxy-api.service
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/devbox proxy rank
