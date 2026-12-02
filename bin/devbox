@@ -21,7 +21,6 @@ SHIM_PREFIXES = {
     "devbox-run": ["run"],
     "agy": ["proxy", "agy"],
     "agentic-alert": ["alert"],
-    "rig-panel": ["panel"],
 }
 
 if __name__ == "__main__":

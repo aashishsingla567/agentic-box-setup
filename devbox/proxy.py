@@ -81,8 +81,36 @@ def _proxy_api_key(home: Path | None = None) -> str:
     return values[0]
 
 
-def ready(port: int = DEFAULT_PORT) -> bool:
+def configured_port(home: Path | None = None) -> int:
+    """Return configured CLIProxyAPI loopback port from config.yaml, or DEFAULT_PORT."""
+    home = home or Path.home()
+    config_file = home / ".config/cli-proxy-api/config.yaml"
+    if not config_file.is_file():
+        return DEFAULT_PORT
+    try:
+        text = config_file.read_text()
+    except OSError:
+        return DEFAULT_PORT
+    try:
+        doc = json.loads(text)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict):
+        port = doc.get("port")
+        if type(port) is int and 1024 <= port <= 65535:
+            return port
+    for line in text.splitlines():
+        match = re.match(r"^\s*port\s*:\s*(\d+)\s*(?:#.*)?$", line)
+        if match:
+            port = int(match.group(1))
+            if 1024 <= port <= 65535:
+                return port
+    return DEFAULT_PORT
+
+
+def ready(port: int | None = None) -> bool:
     """Return True if the local proxy answers /v1/models with valid authenticated JSON."""
+    port = configured_port() if port is None else port
     try:
         key = _proxy_api_key()
         if not key:
@@ -99,8 +127,9 @@ def ready(port: int = DEFAULT_PORT) -> bool:
         return False
 
 
-def proxy_ready(port: int = DEFAULT_PORT, wait: int = 0) -> bool:
+def proxy_ready(port: int | None = None, wait: int = 0) -> bool:
     """Check proxy readiness once or poll until timeout."""
+    port = configured_port() if port is None else port
     if wait <= 0:
         return ready(port)
     deadline = time.monotonic() + wait
@@ -125,22 +154,35 @@ def install_proxy(cfg: dict) -> None:
     arch = _arch_slug()
     binary = Path.home() / ".local/bin/cli-proxy-api"
     version_file = binary.with_name("cli-proxy-api.agentic-version")
-    if binary.exists() and (not version_file.exists() or version_file.read_text().strip() != version):
+    updated_marker = binary.with_name("cli-proxy-api.agentic-updated")
+    if binary.exists():
+        if not version_file.exists():
+            raise RuntimeError("Existing proxy binary preserved; select configure/verify or manage its upgrade explicitly")
+        installed = version_file.read_text().strip()
+        if installed == version:
+            return
+        if (
+            installed
+            and (cfg["runtime"].get("proxy_auto_update") or updated_marker.exists())
+            and version_ge(installed, version)
+        ):
+            print(f"Preserving managed updated proxy {installed} (>= pinned {version})")
+            return
         raise RuntimeError("Existing proxy binary preserved; select configure/verify or manage its upgrade explicitly")
-    if not binary.exists():
-        with tempfile.TemporaryDirectory(prefix="agentic-proxy-") as tmp:
-            archive = Path(tmp) / "release.tar.gz"
-            checked_release(DEFAULT_REPO, version, f"CLIProxyAPI_{version}_linux_{arch}.tar.gz", archive)
-            unpack = Path(tmp) / "unpack"
-            unpack.mkdir()
-            safe_tar(archive, unpack)
-            matches = list(unpack.rglob("cli-proxy-api"))
-            if len(matches) != 1:
-                raise RuntimeError("Unexpected proxy release contents")
-            binary.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(matches[0], binary)
-            binary.chmod(0o755)
-            version_file.write_text(version + "\n")
+    with tempfile.TemporaryDirectory(prefix="agentic-proxy-") as tmp:
+        archive = Path(tmp) / "release.tar.gz"
+        checked_release(DEFAULT_REPO, version, f"CLIProxyAPI_{version}_linux_{arch}.tar.gz", archive)
+        unpack = Path(tmp) / "unpack"
+        unpack.mkdir()
+        safe_tar(archive, unpack)
+        matches = list(unpack.rglob("cli-proxy-api"))
+        if len(matches) != 1:
+            raise RuntimeError("Unexpected proxy release contents")
+        binary.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(matches[0], binary)
+        binary.chmod(0o755)
+        version_file.write_text(version + "\n")
+        updated_marker.unlink(missing_ok=True)
 
 
 def _install_unit_asset(name: str, enable: bool = True, start: bool = False) -> None:
@@ -210,7 +252,7 @@ def configure_proxy(cfg: dict) -> None:
     auth.mkdir(mode=0o700, parents=True, exist_ok=True)
     auth.chmod(0o700)
     strategy = "fill-first" if cfg["runtime"].get("proxy_rank_accounts") else "round-robin"
-    settings = {
+    settings: dict = {
         "host": "127.0.0.1",
         "port": cfg["runtime"]["proxy_port"],
         "auth-dir": str(auth),
@@ -218,8 +260,42 @@ def configure_proxy(cfg: dict) -> None:
         "usage-statistics-enabled": True,
         "routing": {"strategy": strategy},
     }
+    config_path = home / ".config/cli-proxy-api/config.yaml"
+    if cfg["runtime"].get("proxy_rank_accounts"):
+        mgmt_secret_path = home / ".config/cli-proxy-api/management-secret.txt"
+        if mgmt_secret_path.is_symlink():
+            raise RuntimeError("Managed file cannot be a symlink")
+        if mgmt_secret_path.exists():
+            mgmt_secret = mgmt_secret_path.read_text().strip()
+            if not mgmt_secret:
+                raise RuntimeError("Existing proxy management secret is empty")
+        else:
+            mgmt_secret = secrets.token_urlsafe(32)
+            managed_write(mgmt_secret_path, (mgmt_secret + "\n").encode(), 0o600)
+        settings["management"] = {"allow-remote": False, "secret-key": mgmt_secret}
+
+        # CLIProxyAPI hashes plaintext management.secret-key to bcrypt in config.yaml on startup.
+        stamp = config_path.with_name(config_path.name + ".agentic-sha256")
+        if config_path.is_file() and not config_path.is_symlink() and stamp.is_file():
+            try:
+                existing_bytes = config_path.read_bytes()
+                existing_doc = json.loads(existing_bytes.decode())
+            except (OSError, ValueError):
+                existing_doc = None
+            if (
+                isinstance(existing_doc, dict)
+                and existing_doc.get("api-keys") == [key]
+                and isinstance(existing_doc.get("management"), dict)
+                and isinstance(existing_doc["management"].get("secret-key"), str)
+                and re.match(r"^\$2[aby]\$\d{2}\$", existing_doc["management"]["secret-key"])
+            ):
+                settings["management"]["secret-key"] = existing_doc["management"]["secret-key"]
+                if existing_doc == settings:
+                    return
+                stamp.write_text(hashlib.sha256(existing_bytes).hexdigest() + "\n")
+
     # JSON is a YAML subset; keeping a managed subset avoids rewriting unknown YAML.
-    managed_write(home / ".config/cli-proxy-api/config.yaml", (json.dumps(settings, indent=2) + "\n").encode())
+    managed_write(config_path, (json.dumps(settings, indent=2) + "\n").encode())
     unit = (
         "[Unit]\n"
         "Description=CLIProxyAPI local provider gateway\n"
@@ -251,6 +327,7 @@ def configure_proxy(cfg: dict) -> None:
 def configure_t3_dependencies(cfg: dict) -> None:
     """Write T3's proxy-readiness gate unit and optional systemd resource drop-in."""
     home = Path.home()
+    proxy_port = cfg["runtime"]["proxy_port"]
     gate = (
         "[Unit]\n"
         "Description=Authenticated local proxy readiness\n"
@@ -260,7 +337,7 @@ def configure_t3_dependencies(cfg: dict) -> None:
         "Type=oneshot\n"
         "RemainAfterExit=yes\n"
         "TimeoutStartSec=130\n"
-        "ExecStart=%h/.local/bin/devbox health --proxy-ready --wait 60\n"
+        f"ExecStart=%h/.local/bin/devbox proxy ready --port {proxy_port} --wait 120\n"
     )
     managed_write(home / ".config/systemd/user/agentic-proxy-ready.service", gate.encode(), 0o644)
     values = cfg["runtime"]["limits"]
@@ -314,8 +391,11 @@ def configure_t3(cfg: dict) -> None:
             raise RuntimeError("T3 service installation failed")
     run("systemctl", "--user", "daemon-reload")
     run("systemctl", "--user", "enable", "t3code.service")
-    if cfg["runtime"]["start_services"]:
+    start_services = bool(cfg["runtime"]["start_services"])
+    if start_services:
         run("systemctl", "--user", "start", "t3code.service")
+    _install_unit_asset("agentic-health.service", enable=False)
+    _install_unit_asset("agentic-health.timer", enable=True, start=start_services)
     print("T3 uses its supported service launcher. Configure providers and Connect through their normal authentication flows.")
 
 
@@ -374,7 +454,7 @@ def run_agy(argv: list[str] | None = None) -> int:
     home = Path.home()
     executable = home / ".local/libexec/antigravity/agy"
     try:
-        env = gateway_environment(home, os.environ)
+        env = gateway_environment(home, os.environ, port=configured_port(home))
         os.execve(executable, [str(executable), *(argv or [])], env)
     except (OSError, ValueError) as error:
         print(f"agy proxy launcher: {error}", file=sys.stderr)
@@ -579,7 +659,7 @@ def update_proxy(
     now: bool = False,
     min_claude_ua: str = DEFAULT_MIN_CLAUDE_UA,
     smoke_model: str = DEFAULT_SMOKE_MODEL,
-    port: int = DEFAULT_PORT,
+    port: int | None = None,
     idle_seconds: int = 120,
     idle_max_wait: int = 21600,
     keep: int = 3,
@@ -587,6 +667,7 @@ def update_proxy(
 ) -> int:
     """Idle-safe CLIProxyAPI self-updater with SHA-256, UA floor, smoke test, and rollback."""
     home = Path.home()
+    port = configured_port(home) if port is None else port
     binary = home / ".local/bin/cli-proxy-api"
     config_path = home / ".config/cli-proxy-api/config.yaml"
     store = home / ".local/share/cli-proxy-api"
@@ -695,6 +776,7 @@ def update_proxy(
             version_file = binary.with_name("cli-proxy-api.agentic-version")
             if version_file.exists():
                 version_file.write_text(latest + "\n")
+                binary.with_name("cli-proxy-api.agentic-updated").write_text(latest + "\n")
             log(f"installed {latest} (was {cur}, claude-cli/{ua or 'unknown'})")
             _prune_old_versions(versions_dir, keep)
             return 0
@@ -812,7 +894,7 @@ def _fmt_reset(reset: float | None) -> str:
 
 
 def rank_accounts(
-    base: str = DEFAULT_MANAGEMENT_BASE,
+    base: str | None = None,
     secret_file: str | Path | None = None,
     auth_dir: str | Path | None = None,
     from_file: str | Path | None = None,
@@ -820,6 +902,7 @@ def rank_accounts(
 ) -> list[dict]:
     """Rank Claude OAuth accounts by soonest 7d reset and optionally PATCH priorities."""
     home = Path.home()
+    resolved_base = base if base is not None else f"http://127.0.0.1:{configured_port(home)}/v0/management"
     resolved_secret = Path(secret_file) if secret_file is not None else home / ".config/cli-proxy-api/management-secret.txt"
     resolved_auth_dir = Path(auth_dir) if auth_dir is not None else home / ".config/cli-proxy-api/auths"
 
@@ -828,7 +911,7 @@ def rank_accounts(
         payload = json.loads(Path(from_file).read_text())
     else:
         secret = resolved_secret.read_text().strip()
-        payload = _management_request("GET", base.rstrip("/") + "/auth-files", secret)
+        payload = _management_request("GET", resolved_base.rstrip("/") + "/auth-files", secret)
 
     claude = [
         f
@@ -849,7 +932,7 @@ def rank_accounts(
             if not dry_run and from_file is None and secret is not None:
                 _management_request(
                     "PATCH",
-                    base.rstrip("/") + "/auth-files/fields",
+                    resolved_base.rstrip("/") + "/auth-files/fields",
                     secret,
                     {"name": name, "priority": priority},
                 )
@@ -874,9 +957,10 @@ def rank_accounts(
     return results
 
 
-def proxy_status(port: int = DEFAULT_PORT, as_json: bool = False) -> dict:
+def proxy_status(port: int | None = None, as_json: bool = False) -> dict:
     """Inspect local proxy installation, unit state, and readiness."""
     home = Path.home()
+    port = configured_port(home) if port is None else port
     binary = home / ".local/bin/cli-proxy-api"
     config_file = home / ".config/cli-proxy-api/config.yaml"
     unit = "cli-proxy-api.service"
@@ -918,11 +1002,11 @@ def run_cli(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_status = sub.add_parser("status", help="Show local proxy status and readiness")
-    p_status.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_status.add_argument("--port", type=int, default=None)
     p_status.add_argument("--json", action="store_true")
 
     p_ready = sub.add_parser("ready", help="Wait for authenticated local proxy readiness")
-    p_ready.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_ready.add_argument("--port", type=int, default=None)
     p_ready.add_argument("--wait", type=int, default=0)
 
     p_update = sub.add_parser("update", help="Idle-safe CLIProxyAPI self-updater")
@@ -930,10 +1014,10 @@ def run_cli(argv: list[str] | None = None) -> int:
     p_update.add_argument("--check", action="store_true")
     p_update.add_argument("--min-claude-ua", default=DEFAULT_MIN_CLAUDE_UA)
     p_update.add_argument("--smoke-model", default=DEFAULT_SMOKE_MODEL)
-    p_update.add_argument("--port", type=int, default=DEFAULT_PORT)
+    p_update.add_argument("--port", type=int, default=None)
 
     p_rank = sub.add_parser("rank", help="Rank Claude OAuth accounts by soonest 7d reset")
-    p_rank.add_argument("--base", default=DEFAULT_MANAGEMENT_BASE)
+    p_rank.add_argument("--base", default=None)
     p_rank.add_argument("--secret-file", default=None)
     p_rank.add_argument("--auth-dir", default=None)
     p_rank.add_argument("--from-file", default=None)
@@ -965,7 +1049,7 @@ def run_cli(argv: list[str] | None = None) -> int:
                 dry_run=ns.dry_run,
             )
             return 0
-        except urllib.error.URLError as exc:
+        except (OSError, ValueError, urllib.error.URLError) as exc:
             print(f"management API error: {exc}", file=sys.stderr)
             return 1
     return 1

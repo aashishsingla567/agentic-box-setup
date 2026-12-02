@@ -11,6 +11,7 @@ from collections import Counter
 from contextlib import contextmanager
 import datetime as dt
 import fcntl
+import hashlib
 import heapq
 import json
 import os
@@ -217,6 +218,19 @@ def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
     finally:
         if os.path.exists(tmp_name):
             os.unlink(tmp_name)
+
+
+def _managed_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
+    stamp = path.with_name(path.name + ".agentic-sha256")
+    if path.is_symlink() or stamp.is_symlink():
+        raise RuntimeError("Managed file cannot be a symlink: " + str(path))
+    if path.exists():
+        if not stamp.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp.read_text().strip():
+            if path.read_bytes() == data:
+                return
+            raise RuntimeError("Existing unmanaged or modified unit preserved: " + str(path))
+    _atomic_write_bytes(path, data, mode=mode)
+    _atomic_write_bytes(stamp, (hashlib.sha256(data).hexdigest() + "\n").encode(), mode=0o600)
 
 
 def atomic_json(path: str | Path, value: object) -> None:
@@ -877,7 +891,7 @@ def install_user_storage(cfg: dict) -> None:
     for unit_name in USER_UNITS:
         src = unit_src_dir / unit_name
         if src.is_file():
-            _atomic_write_bytes(unit_dst_dir / unit_name, src.read_bytes(), mode=0o644)
+            _managed_write_bytes(unit_dst_dir / unit_name, src.read_bytes(), mode=0o644)
 
     if storage_cfg["timers"]:
         run("systemctl", "--user", "daemon-reload")

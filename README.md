@@ -14,17 +14,19 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`, `rig-panel`) is installed in `~/.local/bin` and `/usr/local/bin`.
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin` (and `rig-panel` when the `desktop` profile or `devbox panel install` is run).
 
 ## Daily Operations & Post-Reboot Resume
 
 ```bash
-devbox up                      # unlock encrypted home (if locked), start workspace, wait for proxy/T3, recover failed timers
+devbox up                      # resume workspace (after unlock), wait for proxy/T3, recover failed timers
 devbox status                  # unified view: home, tailnet + expiry, proxy models, T3 + Connect, storage warnings, timers
 devbox health --wait 45        # readiness probe (used by systemd boot/5-min timer)
 devbox doctor                  # inspect drift, failed services, pressure, and oversized T3 footprints
 devbox doctor --fix            # safe idempotent recovery (daemon-reload, restart safe failed oneshots; add --t3 for `t3 doctor`)
 ```
+
+> Note: On a locked eCryptfs home, `~/.local/bin/devbox` resides inside `$HOME`, so run `/usr/local/bin/agentic-startup unlock` (or `/usr/local/bin/agentic-startup up`) first after a reboot.
 
 ## Subsystems
 

@@ -399,6 +399,26 @@ class StorageProvisioningTests(unittest.TestCase):
                 with patch.object(m.os, "geteuid", return_value=1000):
                     self.assertEqual(m.run_cli(["underlay", str(home), str(home / "out.json")]), 2)
 
+    def test_install_user_storage_preserves_modified_user_units(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            xdg_cfg = home / ".config"
+            unit_dir = xdg_cfg / "systemd/user"
+            unit_dir.mkdir(parents=True)
+            cfg = copy.deepcopy(devbox_config.DEFAULTS)
+            cfg["storage"]["timers"] = False
+            with patch.dict(os.environ, {"XDG_CONFIG_HOME": str(xdg_cfg)}), \
+                 patch.object(m, "HOME", home), \
+                 patch.object(m, "CONFIG", xdg_cfg / "dev-storage/config.json"), \
+                 patch.object(m, "run"):
+                m.install_user_storage(cfg)
+                unit = unit_dir / "dev-storage-check.service"
+                self.assertTrue((unit.with_name(unit.name + ".agentic-sha256")).is_file())
+                # Local user edit to a unit must not be overwritten on rerun.
+                unit.write_text("[Unit]\nDescription=custom user edit\n")
+                with self.assertRaisesRegex(RuntimeError, "Existing unmanaged or modified unit preserved"):
+                    m.install_user_storage(cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

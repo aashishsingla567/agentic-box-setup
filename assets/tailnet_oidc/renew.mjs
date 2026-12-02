@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 import { execFileSync } from 'node:child_process';
 import { humanLaunch } from './browser.mjs';
 import { loadCredentials, signInStep } from './google-login.mjs';
-import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ACCOUNT = process.env.TAILNET_ACCOUNT ?? '';
@@ -15,11 +15,19 @@ const SOCK = '/var/run/tailscale/tailscaled.sock';
 const RENEW_WITHIN_HOURS = Number(process.env.TAILNET_RENEW_WITHIN_HOURS ?? 30);
 const LOG = join(DIR, 'renew.log');
 
+function redactUrl(raw) {
+  try {
+    return `${new URL(raw).host}/...`;
+  } catch {
+    return 'auth-url';
+  }
+}
+
 function log(...a) {
   const line = [new Date().toISOString(), ...a].join(' ');
   console.log(line);
   try {
-    appendFileSync(LOG, line + '\n');
+    appendFileSync(LOG, line + '\n', { mode: 0o600 });
   } catch {}
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -105,10 +113,14 @@ async function driveBrowser(authURL) {
     }
     throw new Error(`stuck on ${page.url()}`);
   } catch (e) {
-    mkdirSync(SHOTS, { recursive: true });
+    mkdirSync(SHOTS, { recursive: true, mode: 0o700 });
     const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    await page.screenshot({ path: join(SHOTS, `${stamp}.png`), fullPage: true }).catch(() => {});
-    writeFileSync(join(SHOTS, `${stamp}.html`), await page.content().catch(() => ''));
+    const shotPath = join(SHOTS, `${stamp}.png`);
+    await page.screenshot({ path: shotPath, fullPage: true }).catch(() => {});
+    try {
+      chmodSync(shotPath, 0o600);
+    } catch {}
+    writeFileSync(join(SHOTS, `${stamp}.html`), await page.content().catch(() => ''), { mode: 0o600 });
     throw e;
   } finally {
     await ctx.close();
@@ -128,7 +140,7 @@ try {
   execFileSync('curl', ['-sf', '--unix-socket', SOCK, '-X', 'POST', '-H', 'Sec-Tailscale: localapi',
     'http://local-tailscaled.sock/localapi/v0/login-interactive']);
   const authURL = await waitFor(() => status().AuthURL, 30_000, 'auth URL');
-  log(`auth URL ${authURL}`);
+  log(`auth URL ${redactUrl(authURL)}`);
 
   try {
     await driveBrowser(authURL);

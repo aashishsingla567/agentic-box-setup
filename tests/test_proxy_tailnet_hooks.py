@@ -114,9 +114,95 @@ class ProxyProvisionSafetyTests(unittest.TestCase):
             self.assertFalse(any("restart" in args for args in run_calls))
             self.assertIn(("systemctl", "--user", "start", "t3code.service"), run_calls)
             gate = (home / ".config/systemd/user/agentic-proxy-ready.service").read_text()
-            self.assertIn("devbox health --proxy-ready --wait 60", gate)
+            self.assertIn("devbox proxy ready --port 8317 --wait 120", gate)
             dropin = (home / ".config/systemd/user/t3code.service.d/provision.conf").read_text()
             self.assertIn("agentic-proxy-ready.service", dropin)
+            self.assertTrue((home / ".config/systemd/user/agentic-health.service").is_file())
+            self.assertTrue((home / ".config/systemd/user/agentic-health.timer").is_file())
+
+    def test_proxy_ready_allows_zero_models_and_custom_port(self) -> None:
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/v1/models" and self.headers.get("Authorization") == "Bearer token-0":
+                    body = json.dumps({"data": []}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(401)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with tempfile.TemporaryDirectory() as tmp, patch.object(proxy.Path, "home", return_value=Path(tmp)):
+                home = Path(tmp)
+                (home / ".config/environment.d").mkdir(parents=True)
+                (home / ".config/environment.d/cliproxy.conf").write_text("CLIPROXY_API_KEY=token-0\n")
+                cfg = copy.deepcopy(self.cfg)
+                cfg["runtime"]["proxy_port"] = server.server_port
+                proxy.configure_t3_dependencies(cfg)
+                gate = (home / ".config/systemd/user/agentic-proxy-ready.service").read_text()
+                self.assertIn(f"devbox proxy ready --port {server.server_port} --wait 120", gate)
+                self.assertTrue(proxy.proxy_ready(server.server_port))
+        finally:
+            server.shutdown()
+            thread.join()
+            server.server_close()
+
+    def test_configure_proxy_creates_management_secret_and_handles_bcrypt_hash(self) -> None:
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(proxy.Path, "home", return_value=Path(tmp)),
+            patch.object(proxy, "run"),
+        ):
+            home = Path(tmp)
+            cfg = copy.deepcopy(self.cfg)
+            cfg["runtime"]["proxy_rank_accounts"] = True
+            cfg["runtime"]["start_services"] = False
+            proxy.configure_proxy(cfg)
+
+            secret_path = home / ".config/cli-proxy-api/management-secret.txt"
+            self.assertTrue(secret_path.is_file())
+            self.assertEqual(secret_path.stat().st_mode & 0o777, 0o600)
+            secret = secret_path.read_text().strip()
+            self.assertTrue(secret)
+
+            cfg_path = home / ".config/cli-proxy-api/config.yaml"
+            doc = json.loads(cfg_path.read_text())
+            self.assertEqual(doc["management"]["allow-remote"], False)
+            self.assertEqual(doc["management"]["secret-key"], secret)
+
+            # Simulate CLIProxyAPI hashing management.secret-key in place on startup.
+            doc["management"]["secret-key"] = "$2a$10$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234"
+            cfg_path.write_text(json.dumps(doc, indent=2) + "\n")
+            proxy.configure_proxy(cfg)
+            self.assertEqual(json.loads(cfg_path.read_text())["management"]["secret-key"], doc["management"]["secret-key"])
+
+            rc = proxy.run_cli(["rank", "--secret-file", str(home / "missing-secret.txt")])
+            self.assertEqual(rc, 1)
+
+    def test_install_proxy_preserves_auto_updated_binary_across_setup_rerun(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(proxy.Path, "home", return_value=Path(tmp)):
+            home = Path(tmp)
+            local_bin = home / ".local/bin"
+            local_bin.mkdir(parents=True)
+            binary = local_bin / "cli-proxy-api"
+            binary.write_bytes(b"binary")
+
+            # Unmanaged binary without version stamp is still preserved via error.
+            with self.assertRaisesRegex(RuntimeError, "Existing proxy binary preserved"):
+                proxy.install_proxy(self.cfg)
+
+            # Binary updated by our updater must not break subsequent setup --apply runs.
+            (local_bin / "cli-proxy-api.agentic-version").write_text("99.0.0\n")
+            (local_bin / "cli-proxy-api.agentic-updated").write_text("99.0.0\n")
+            proxy.install_proxy(self.cfg)
 
     def test_no_credential_redirect_refuses_redirects_and_allows_valid_models(self) -> None:
         received: list[tuple[str, str | None]] = []
@@ -498,12 +584,36 @@ class TailnetHooksPanelTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(mock_sub.call_args.args[0][-1], "--status")
 
-    def test_no_hardcoded_personal_strings_in_new_modules(self) -> None:
-        forbidden = ("thefinancialist", "aashishsingla", "aashishcoc", "/home/aashish")
-        for rel in ("devbox/proxy.py", "devbox/tailnet.py", "devbox/hooks.py", "devbox/panel.py"):
-            content = (ROOT / rel).read_text().lower()
-            for token in forbidden:
-                self.assertNotIn(token, content, f"Forbidden string {token!r} found in {rel}")
+    def test_no_hardcoded_personal_strings_in_repo(self) -> None:
+        import re
+
+        extra_tokens = [
+            tok.strip().lower()
+            for tok in os.environ.get("DEVBOX_FORBIDDEN_STRINGS", "").split(",")
+            if tok.strip()
+        ]
+        forbidden_file = ROOT / ".audit/forbidden-strings.txt"
+        if forbidden_file.is_file():
+            extra_tokens.extend(
+                line.strip().lower()
+                for line in forbidden_file.read_text().splitlines()
+                if line.strip() and not line.lstrip().startswith("#")
+            )
+
+        home_re = re.compile(r"/home/(?!example\b|user\b|linuxbrew\b|dev\b)[a-z][a-z0-9._-]+")
+        email_re = re.compile(r"[a-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook)\.com", re.IGNORECASE)
+        for folder in ("devbox", "bin", "assets", "config", "tests"):
+            base = ROOT / folder
+            paths = [base] if base.is_file() else list(base.rglob("*"))
+            for path in paths:
+                if not path.is_file() or "__pycache__" in path.parts or path.suffix == ".pyc":
+                    continue
+                content = path.read_text(errors="ignore")
+                self.assertIsNone(home_re.search(content), f"Personal /home path found in {path.relative_to(ROOT)}")
+                self.assertIsNone(email_re.search(content), f"Personal email found in {path.relative_to(ROOT)}")
+                lowered = content.lower()
+                for token in extra_tokens:
+                    self.assertNotIn(token, lowered, f"Forbidden string {token!r} found in {path.relative_to(ROOT)}")
 
 
 if __name__ == "__main__":

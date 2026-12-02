@@ -36,7 +36,6 @@ SHIM_NAMES = (
     "heavy",
     "devbox-run",
     "agentic-alert",
-    "rig-panel",
 )
 
 
@@ -48,7 +47,10 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
     target = cfg_mod.ROOT / "bin/devbox"
     devbox_bin = local_bin / "devbox"
 
-    if devbox_bin.exists() and not devbox_bin.is_symlink():
+    if devbox_bin.is_symlink():
+        if devbox_bin.resolve() != target.resolve():
+            raise RuntimeError(f"Refusing to overwrite unmanaged symlink {devbox_bin}")
+    elif devbox_bin.exists():
         marker = b"# devbox-managed-launcher"
         content = devbox_bin.read_bytes()
         if marker not in content:
@@ -58,10 +60,19 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
     tmp.symlink_to(target)
     os.replace(tmp, devbox_bin)
 
+    # Heal stale rig-panel shim symlinks from earlier revisions without touching real rig-panel scripts.
+    stale_panel = local_bin / "rig-panel"
+    if stale_panel.is_symlink() and stale_panel.resolve() in {target.resolve(), devbox_bin.resolve()}:
+        stale_panel.unlink()
+
     if include_shims:
+        managed_targets = {target.resolve(), devbox_bin.resolve()}
         for name in SHIM_NAMES:
             link = local_bin / name
-            if link.exists() and not link.is_symlink():
+            if link.is_symlink():
+                if link.resolve() not in managed_targets:
+                    continue
+            elif link.exists():
                 continue
             tmp_link = local_bin / f".{name}.new.{os.getpid()}"
             tmp_link.unlink(missing_ok=True)

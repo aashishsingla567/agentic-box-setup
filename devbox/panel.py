@@ -47,7 +47,14 @@ def configure_panel(cfg: dict | None = None) -> None:
         if not src.is_file():
             raise RuntimeError(f"Missing rig-panel asset: {src}")
 
-    managed_write(home / ".local/bin/rig-panel", bin_src.read_bytes(), 0o755)
+    bin_dest = home / ".local/bin/rig-panel"
+    if bin_dest.is_symlink() and bin_dest.resolve() in {
+        (ROOT / "bin/devbox").resolve(),
+        (home / ".local/bin/devbox").resolve(),
+    }:
+        bin_dest.unlink()
+
+    managed_write(bin_dest, bin_src.read_bytes(), 0o755)
     managed_write(home / ".local/bin/rig-panel-gui", gui_src.read_bytes(), 0o755)
 
     icon_dest = home / ".local/share/icons/hicolor/scalable/apps/rig-panel.svg"
@@ -84,8 +91,8 @@ def verify_panel(cfg: dict | None = None) -> None:
 def _panel_executables(home: Path) -> tuple[Path, Path]:
     installed_bin = home / ".local/bin/rig-panel"
     installed_gui = home / ".local/bin/rig-panel-gui"
-    bin_path = installed_bin if installed_bin.is_file() else ASSETS_DIR / "bin/rig-panel"
-    gui_path = installed_gui if installed_gui.is_file() else ASSETS_DIR / "gui/rig-panel-gui"
+    bin_path = installed_bin if installed_bin.is_file() and not installed_bin.is_symlink() else ASSETS_DIR / "bin/rig-panel"
+    gui_path = installed_gui if installed_gui.is_file() and not installed_gui.is_symlink() else ASSETS_DIR / "gui/rig-panel-gui"
     return bin_path, gui_path
 
 

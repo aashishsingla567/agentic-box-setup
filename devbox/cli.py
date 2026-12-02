@@ -12,7 +12,7 @@ usage: devbox <command> [args...]
 Unified CLI for provisioning, resuming, cleaning, and maintaining a remote agentic Linux devbox.
 
 Lifecycle & Health:
-  up          Unlock home (if locked), start workspace target, wait for proxy/T3, recover failed timers
+  up          Resume workspace (after unlock), wait for proxy/T3, recover failed timers
   status      Show unified readiness, tailnet expiry, proxy/T3 status, storage warnings, and timers
   health      Readiness probe (`--proxy-ready`, `--wait`, `--json`) for systemd & checks
   doctor      Diagnose setup drift/failures and run safe fixes (`--fix`, `--t3`)

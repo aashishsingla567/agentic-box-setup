@@ -46,7 +46,7 @@ Resolution: defaults, optional `--profile`, repeatable `--config` files, repeata
 | `network.join` | Explicitly allow joining a tailnet; default false. A Running identity is preserved. Other existing states require manual recovery. |
 | `network.login_server` | Optional HTTPS Headscale origin; empty uses Tailscale's default on initial enrollment |
 | `network.account` | Optional OIDC account email stored in `~/.config/devbox/tailnet.env` when `network.oidc_renew=true` |
-| `network.oidc_renew` | Opt-in headless OIDC renewal timer (`devbox tailnet install-renew`) |
+| `network.oidc_renew` | Opt-in headless OIDC renewal timer (`devbox tailnet install-renew`). Note: storing optional Google password + TOTP seed locally in `~/.config/tailnet-renew/` collapses 2FA into a single local factor and is strictly opt-in. |
 
 `--only base,storage.audit` selects packages/components; `--tools codex,t3code` is shorthand for individual dev-tool selectors. Component selection replaces the default package list for this invocation. Prerequisites are not silently expanded: e.g. a Codex-only installation needs Node already available; `storage.limits` needs a native T3 agent slice, created by starting an agent.
 

@@ -156,6 +156,70 @@ class UnifiedCliTests(unittest.TestCase):
         self.assertEqual(summary["checks"]["tailnet"]["state"], "ok")
         self.assertEqual(summary["overall"], "ready")
 
+    def test_panel_shim_not_created_and_stale_symlink_healed(self):
+        from devbox import panel
+
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            local_bin = home / ".local/bin"
+            local_bin.mkdir(parents=True)
+            devbox_bin = local_bin / "devbox"
+            devbox_bin.symlink_to(ROOT / "bin/devbox")
+            # Simulate stale rig-panel -> devbox symlink from earlier versions.
+            (local_bin / "rig-panel").symlink_to(devbox_bin)
+
+            setup.install_devbox_shims(home=home, include_shims=True)
+            self.assertFalse((local_bin / "rig-panel").exists())
+
+            with patch.object(panel.Path, "home", return_value=home), \
+                 patch.object(panel, "_check_panel_dependencies"):
+                panel.configure_panel({})
+                self.assertTrue((local_bin / "rig-panel").is_file())
+                self.assertFalse((local_bin / "rig-panel").is_symlink())
+                # Even if a symlink somehow exists, _panel_executables must not feed bin/devbox to bash.
+                (local_bin / "rig-panel").unlink()
+                (local_bin / "rig-panel").symlink_to(devbox_bin)
+                bin_path, _ = panel._panel_executables(home)
+                self.assertEqual(bin_path, ROOT / "assets/rig_panel/bin/rig-panel")
+
+            # Unmanaged devbox symlink (e.g., Jetify devbox) must never be clobbered.
+            other_bin = Path(temp) / "other-devbox"
+            other_bin.write_text("#!/bin/sh\n")
+            devbox_bin.unlink()
+            devbox_bin.symlink_to(other_bin)
+            with self.assertRaisesRegex(RuntimeError, "unmanaged symlink"):
+                setup.install_devbox_shims(home=home, include_shims=False)
+
+    def test_health_power_defaults_custom_ports_and_bad_storage_json(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            (home / ".config/cli-proxy-api").mkdir(parents=True)
+            (home / ".config/cli-proxy-api/config.yaml").write_text(json.dumps({"port": 9317}))
+            (home / ".config/systemd/user/t3code.service.d").mkdir(parents=True)
+            (home / ".config/systemd/user/t3code.service.d/provision.conf").write_text("[Service]\nEnvironment=T3CODE_PORT=4773\n")
+            (home / ".config/dev-storage").mkdir(parents=True)
+            (home / ".config/dev-storage/config.json").write_text("{malformed json")
+
+            self.assertEqual(health._configured_proxy_port(home), 9317)
+            self.assertEqual(health._configured_t3_port(home), 4773)
+
+            with patch.object(health.run_mod, "SLEEPLESS_CONF_DEST", home / "nonexistent-sleepless.conf"):
+                self.assertIn("sleepless off", health._check_power())
+
+            with patch.object(health.Path, "home", return_value=home), \
+                 patch.object(health.storage, "CONFIG", home / ".config/dev-storage/config.json"), \
+                 patch.object(health, "_check_proxy", return_value="ok"), \
+                 patch.object(health, "_check_units", return_value="ok"), \
+                 patch.object(health, "_check_t3", return_value="ok"), \
+                 patch.object(health, "_check_power", return_value="system power defaults (sleepless off)"), \
+                 patch.object(health, "_failed_user_units", return_value=[]), \
+                 patch.object(health, "_timer_states", return_value={}), \
+                 patch.object(health, "_t3_status_text", return_value=None), \
+                 patch.object(health.tailnet, "tailnet_status", return_value={"online": True, "backend_state": "Running"}):
+                summary = health.collect_status()
+            self.assertEqual(summary["overall"], "ready")
+            self.assertTrue(summary["storage"]["warnings"])
+
 
 if __name__ == "__main__":
     unittest.main()

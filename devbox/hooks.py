@@ -140,6 +140,7 @@ def _has_registered_hook(entries: list, command: str) -> bool:
 def configure_hooks(cfg: dict) -> None:
     """Install agentic-flow.py and register Claude hooks when hooks.claude_flow is enabled."""
     if not (cfg.get("hooks") or {}).get("claude_flow"):
+        print("hooks: claude_flow disabled (set hooks.claude_flow=true to enable)")
         return
     home = Path.home()
     src = ROOT / "assets/hooks/agentic-flow.py"

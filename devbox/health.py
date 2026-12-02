@@ -6,6 +6,7 @@ import argparse
 import datetime
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,7 +32,33 @@ def _cmd(*args: str, timeout: int = 5) -> str:
     return subprocess.check_output(args, text=True, stderr=subprocess.DEVNULL, timeout=timeout).strip()
 
 
-def _check_proxy(port: int = proxy.DEFAULT_PORT) -> str:
+def _configured_proxy_port(home: Path | None = None) -> int:
+    return proxy.configured_port(home)
+
+
+def _configured_t3_port(home: Path | None = None) -> int:
+    home = home or Path.home()
+    dropin = home / ".config/systemd/user/t3code.service.d/provision.conf"
+    if dropin.is_file():
+        try:
+            for line in dropin.read_text().splitlines():
+                match = re.match(r"^\s*Environment=T3CODE_PORT=(\d+)\s*$", line)
+                if match:
+                    port = int(match.group(1))
+                    if 1024 <= port <= 65535:
+                        return port
+        except OSError:
+            pass
+    env_val = os.environ.get("T3CODE_PORT", "").strip()
+    if env_val.isdigit():
+        port = int(env_val)
+        if 1024 <= port <= 65535:
+            return port
+    return DEFAULT_T3_PORT
+
+
+def _check_proxy(port: int | None = None) -> str:
+    port = _configured_proxy_port() if port is None else port
     key = proxy._proxy_api_key()
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}/v1/models",
@@ -83,6 +110,8 @@ def _check_tailnet() -> tuple[str, str | None]:
 
 
 def _check_power() -> str:
+    if not run_mod.SLEEPLESS_CONF_DEST.exists():
+        return "system power defaults (sleepless off)"
     text = _cmd("systemd-analyze", "cat-config", "systemd/logind.conf")
     values: dict[str, str] = {}
     for line in text.splitlines():
@@ -166,8 +195,10 @@ def _zswap_enabled() -> bool | None:
         return None
 
 
-def collect_status(proxy_port: int = proxy.DEFAULT_PORT, t3_port: int = DEFAULT_T3_PORT) -> dict:
+def collect_status(proxy_port: int | None = None, t3_port: int | None = None) -> dict:
     """Gather unified machine health across startup, tailnet, proxy, T3, storage, and timers."""
+    proxy_port = _configured_proxy_port() if proxy_port is None else proxy_port
+    t3_port = _configured_t3_port() if t3_port is None else t3_port
     checks: dict[str, dict] = {}
     for name, fn in (
         ("proxy", lambda: _check_proxy(proxy_port)),
@@ -195,7 +226,16 @@ def collect_status(proxy_port: int = proxy.DEFAULT_PORT, t3_port: int = DEFAULT_
     except Exception as exc:
         checks["tailnet"] = {"state": "fail", "detail": str(exc)}
 
-    storage_report = storage.check(storage.config())
+    try:
+        storage_report = storage.check(storage.config())
+    except Exception as exc:
+        storage_report = {
+            "warnings": [f"storage config/check error: {exc}"],
+            "resources": {},
+            "filesystems": [],
+            "timeshift": {},
+            "cleanup_enabled": False,
+        }
     failed_units = _failed_user_units()
     return {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
@@ -223,18 +263,20 @@ def health_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="devbox health", description="Read-only readiness gate and health checks.")
     parser.add_argument("--proxy-ready", action="store_true")
     parser.add_argument("--wait", type=float, default=0)
-    parser.add_argument("--proxy-port", type=int, default=proxy.DEFAULT_PORT)
-    parser.add_argument("--t3-port", type=int, default=DEFAULT_T3_PORT)
+    parser.add_argument("--proxy-port", type=int, default=None)
+    parser.add_argument("--t3-port", type=int, default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
+    proxy_port = _configured_proxy_port() if args.proxy_port is None else args.proxy_port
+    t3_port = _configured_t3_port() if args.t3_port is None else args.t3_port
 
     def build_pending():
-        items = [("proxy", lambda: _check_proxy(args.proxy_port))]
+        items = [("proxy", lambda: _check_proxy(proxy_port))]
         if args.proxy_ready:
             return items
         return items + [
             ("services", _check_units),
-            ("t3", lambda: _check_t3(args.t3_port)),
+            ("t3", lambda: _check_t3(t3_port)),
             ("tailscale", lambda: _check_tailnet()),
             ("power", _check_power),
         ]
@@ -278,8 +320,8 @@ def health_cli(argv: list[str] | None = None) -> int:
 def status_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="devbox status", description="Unified devbox readiness, storage, and timer status.")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--proxy-port", type=int, default=proxy.DEFAULT_PORT)
-    parser.add_argument("--t3-port", type=int, default=DEFAULT_T3_PORT)
+    parser.add_argument("--proxy-port", type=int, default=None)
+    parser.add_argument("--t3-port", type=int, default=None)
     args = parser.parse_args(argv)
 
     summary = collect_status(proxy_port=args.proxy_port, t3_port=args.t3_port)
@@ -307,10 +349,12 @@ def doctor_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="devbox doctor", description="Diagnose devbox issues and apply safe idempotent fixes.")
     parser.add_argument("--fix", action="store_true", help="apply safe idempotent recoveries (never deletes user data)")
     parser.add_argument("--t3", action="store_true", help="also delegate T3 repair to `t3 doctor` when --fix is set")
+    parser.add_argument("--proxy-port", type=int, default=None)
+    parser.add_argument("--t3-port", type=int, default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    summary = collect_status()
+    summary = collect_status(proxy_port=args.proxy_port, t3_port=args.t3_port)
     findings: list[dict[str, str]] = []
     actions: list[str] = []
 

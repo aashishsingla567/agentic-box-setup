@@ -289,6 +289,15 @@ class AwakeAndSleeplessTests(unittest.TestCase):
                     m.configure_sleepless(cfg, "power")
                 toggle.assert_called_once_with(False)
 
+    def test_default_heavy_slots_uses_user_owned_runtime_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime_dir = Path(tmp) / "run-user"
+            runtime_dir.mkdir(mode=0o700)
+            with patch.dict(os.environ, {"XDG_RUNTIME_DIR": str(runtime_dir)}, clear=False):
+                slots = m._default_heavy_slots()
+            self.assertEqual(slots[0].parent, runtime_dir)
+            self.assertEqual(slots[1].parent, runtime_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

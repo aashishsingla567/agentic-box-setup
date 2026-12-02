@@ -10,6 +10,7 @@ import fcntl
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 
-HEAVY_SLOTS = (Path("/tmp/heavy-slot.1.lock"), Path("/tmp/heavy-slot.2.lock"))
+HEAVY_SLOTS: tuple[Path, Path] | None = None
 SLEEPLESS_CONF_DEST = Path("/etc/systemd/logind.conf.d/sleepless.conf")
 GSETTINGS_BIN = "/usr/bin/gsettings"
 GSETTINGS_KEYS = (
@@ -85,6 +86,28 @@ def _clear_owner(slot: Path, pid: int) -> None:
         pass
 
 
+def _default_heavy_slots() -> tuple[Path, Path]:
+    uid = os.getuid()
+    runtime_env = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{uid}"
+    runtime_dir = Path(runtime_env)
+    if runtime_dir.is_dir() and not runtime_dir.is_symlink():
+        try:
+            st = runtime_dir.stat()
+            if st.st_uid == uid and (st.st_mode & 0o077) == 0:
+                return (runtime_dir / "devbox-heavy-slot.1.lock", runtime_dir / "devbox-heavy-slot.2.lock")
+        except OSError:
+            pass
+    fallback_dir = Path(tempfile.gettempdir()) / f"devbox-run-{uid}"
+    if fallback_dir.is_symlink():
+        raise RuntimeError(f"Refusing symlinked lock directory: {fallback_dir}")
+    fallback_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fallback_dir.chmod(0o700)
+    st = fallback_dir.stat()
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != uid:
+        raise RuntimeError(f"Unsafe lock directory ownership: {fallback_dir}")
+    return (fallback_dir / "heavy-slot.1.lock", fallback_dir / "heavy-slot.2.lock")
+
+
 def run_heavy(argv: list[str]) -> int:
     """Serialize heavy commands via flock slots, or run bounded --light diagnostics."""
     args = list(argv)
@@ -124,7 +147,7 @@ def run_heavy(argv: list[str]) -> int:
         os.execvp(args[0], args)
         return 0  # pragma: no cover
 
-    slots = HEAVY_SLOTS
+    slots = HEAVY_SLOTS if HEAVY_SLOTS is not None else _default_heavy_slots()
     pid = os.getpid()
     f1 = open(slots[0], "a")
     f2 = open(slots[1], "a")
