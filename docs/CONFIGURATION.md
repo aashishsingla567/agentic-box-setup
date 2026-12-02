@@ -25,6 +25,9 @@ Resolution: defaults, optional `--profile`, repeatable `--config` files, repeata
 | `runtime.proxy_version` | Exact CLIProxyAPI release, verified against the upstream SHA-256 asset digest |
 | `runtime.proxy_port`, `runtime.t3_port` | Distinct unprivileged ports, default 8317 and 3773 |
 | `runtime.start_services` | Allow starting services; a missing T3 service requires true because `t3 service install` starts it |
+| `runtime.proxy_auto_update` | Opt-in idle-safe daily `cli-proxy-api` release updater timer |
+| `runtime.proxy_rank_accounts` | Opt-in 5-minute Claude soonest-7d-reset account priority ranker timer |
+| `runtime.agy_launcher` | Opt-in `agy` proxy gateway wrapper preserving the upstream binary at `~/.local/libexec/antigravity/agy` |
 | `runtime.limits.memory_high_gib`, `memory_max_gib`, `tasks_max`, `cpu_quota_percent` | Optional systemd limits on the T3 server service. Zero omits our override and retains native/admin settings. Agent scopes are separate. |
 | `startup.home_policy` | `auto`, `ecryptfs`, `mounted`; see mount rules below |
 | `startup.poll_interval` | Home/user-manager poll seconds, 5–300, default 15 |
@@ -34,12 +37,16 @@ Resolution: defaults, optional `--profile`, repeatable `--config` files, repeata
 | `storage.profile` | Adaptive workload guidance: `balanced` or `heavy` |
 | `storage.timers` | Install/enable user audit/check/maintenance timers, or disable these managed timers when false |
 | `storage.cleanup` | Default false. Selected audit setup explicitly updates the utility's cleanup switch. True permits only its allowlisted expired caches/logs, subject to busy checks. |
-| `storage.budgets_gib` | Overrides to selected allocation envelopes; omitted categories keep adaptive defaults. See storage guide for category names. These are warnings, not deletion quotas. |
+| `storage.memory_zswap` | Opt-in compressed swap cache (`dev-memory-setup.service`) installed during `storage.system` |
+| `storage.budgets_gib` | Overrides to selected allocation envelopes; omitted categories keep adaptive defaults. See `devbox storage status`. These are warnings, not deletion quotas. |
 | `storage.agent_limits.cpu_quota_percent` | Aggregate native T3 agent slice CPU quota; zero computes `(online CPU threads − 1) × 100`, minimum 100 |
 | `storage.agent_limits.cpu_weight`, `io_weight` | Native T3 agent slice fairness, defaults 80; range 1–10000. Memory limits remain T3-managed. |
 | `sleepless.mode` | `unchanged`, `always-on`, `normal`; power changes require selecting `sleepless.power` |
+| `hooks.claude_flow` | Opt-in installation of `agentic-flow.py` preflight/bash-syntax hooks into `~/.claude/settings.json` |
 | `network.join` | Explicitly allow joining a tailnet; default false. A Running identity is preserved. Other existing states require manual recovery. |
 | `network.login_server` | Optional HTTPS Headscale origin; empty uses Tailscale's default on initial enrollment |
+| `network.account` | Optional OIDC account email stored in `~/.config/devbox/tailnet.env` when `network.oidc_renew=true` |
+| `network.oidc_renew` | Opt-in headless OIDC renewal timer (`devbox tailnet install-renew`) |
 
 `--only base,storage.audit` selects packages/components; `--tools codex,t3code` is shorthand for individual dev-tool selectors. Component selection replaces the default package list for this invocation. Prerequisites are not silently expanded: e.g. a Codex-only installation needs Node already available; `storage.limits` needs a native T3 agent slice, created by starting an agent.
 
@@ -62,4 +69,4 @@ Profiles:
 | `desktop` | Adds desktop apps and Rig Panel; runtime service start permitted |
 | `existing-machine` | Storage audit/timers only, heavy guidance, cleanup off |
 
-None enrolls SSH keys, enables unattended decryption, changes Headscale server policy or reinstalls the OS. To extend the provisioner, add a package/component registry entry in `provision.py`, defaults in the schema, and an adapter implementing its stages. Add fixture tests and document OS/architecture prerequisites before claiming support.
+None enrolls SSH keys, enables unattended decryption, changes Headscale server policy or reinstalls the OS. To extend provisioning, update `devbox/config.py`, `config/defaults.json`, and the corresponding module under `devbox/` (plus `devbox/setup.py` dispatch). Add fixture tests in `tests/` and document OS/architecture prerequisites before claiming support.

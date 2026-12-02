@@ -312,13 +312,12 @@ def _install_sleepless_cli() -> Path:
     if dest.is_symlink():
         dest.unlink()
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src = ROOT / "packages/sleepless/bin/sleepless"
-    data = src.read_bytes()
+    wrapper = f'#!/bin/sh\nexec /usr/bin/python3 "{ROOT / "bin/devbox"}" awake "$@"\n'.encode()
     fd, tmp_name = tempfile.mkstemp(prefix="sleepless.tmp-", dir=dest.parent)
     try:
         with os.fdopen(fd, "wb") as stream:
             os.fchmod(stream.fileno(), 0o755)
-            stream.write(data)
+            stream.write(wrapper)
         os.replace(tmp_name, dest)
     finally:
         if os.path.exists(tmp_name):

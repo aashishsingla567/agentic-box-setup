@@ -97,11 +97,12 @@ def _read_tailnet_env(home: Path) -> dict[str, str]:
     return env_vars
 
 
-def tailnet_status(as_json: bool = False) -> dict:
+def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
     """Return Tailscale backend/expiry state and tailnet-renew systemd unit status."""
     home = Path.home()
     env_cfg = _read_tailnet_env(home)
     backend_state = "not-installed"
+    online = False
     key_expiry: str | None = None
     hours_left: float | None = None
     dns_name = ""
@@ -122,6 +123,7 @@ def tailnet_status(as_json: bool = False) -> dict:
                 payload = json.loads(proc.stdout)
                 backend_state = payload.get("BackendState", "Unknown")
                 self_node = payload.get("Self") or {}
+                online = backend_state == "Running" and self_node.get("Online") is True
                 dns_name = self_node.get("DNSName", "")
                 host_name = self_node.get("HostName", "")
                 tailscale_ips = list(self_node.get("TailscaleIPs") or [])
@@ -136,11 +138,13 @@ def tailnet_status(as_json: bool = False) -> dict:
 
     info = {
         "backend_state": backend_state,
+        "online": online,
         "host_name": host_name,
         "dns_name": dns_name,
         "tailscale_ips": tailscale_ips,
         "key_expiry": key_expiry,
         "hours_left": hours_left,
+        "hours_remaining": hours_left,
         "account": env_cfg.get("TAILNET_ACCOUNT", ""),
         "login_server": env_cfg.get("TAILNET_LOGIN_SERVER", ""),
         "renew_service": _systemd_unit_state("tailnet-renew.service"),
@@ -149,15 +153,16 @@ def tailnet_status(as_json: bool = False) -> dict:
     if error:
         info["error"] = error
 
-    if as_json:
-        print(json.dumps(info, indent=2))
-    else:
-        expiry_desc = f"{key_expiry} ({hours_left}h left)" if key_expiry else "none"
-        print(
-            f"tailnet: state={backend_state} expiry={expiry_desc} "
-            f"renew-service={info['renew_service']['active']} "
-            f"renew-timer={info['renew_timer']['active']}"
-        )
+    if emit:
+        if as_json:
+            print(json.dumps(info, indent=2))
+        else:
+            expiry_desc = f"{key_expiry} ({hours_left}h left)" if key_expiry else "none"
+            print(
+                f"tailnet: state={backend_state} expiry={expiry_desc} "
+                f"renew-service={info['renew_service']['active']} "
+                f"renew-timer={info['renew_timer']['active']}"
+            )
     return info
 
 
