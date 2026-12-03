@@ -12,11 +12,10 @@ Commands:
 
 ```bash
 python3 -m unittest discover -s tests -v
-python3 -m unittest discover -s packages/startup/tests -v
-python3 -m compileall -q provision.py provision_support.py packages tests
+python3 -m compileall -q bin/devbox devbox tests assets/hooks
 while IFS= read -r script; do bash -n "$script" || exit; done < <(git ls-files '*.sh')
-sudo systemd-analyze verify packages/startup/systemd/agentic-home-guard@.service packages/startup/systemd/agentic-startup@.service
-sudo unshare --mount --propagation private /usr/bin/python3 packages/startup/tests/mount_namespace.py
+sudo systemd-analyze verify assets/systemd/agentic-home-guard@.service assets/systemd/agentic-startup@.service
+sudo unshare --mount --propagation private /usr/bin/python3 tests/mount_namespace.py
 ```
 
 CI runs non-privileged fixtures/plans on Python 3.10 and 3.12. The privileged integration requires eCryptfs support, ecryptfs-utils, keyutils and util-linux; it is not a CI result.

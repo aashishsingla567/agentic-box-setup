@@ -44,6 +44,9 @@
     "proxy_port": 8317,
     "t3_port": 3773,
     "start_services": false,
+    "proxy_auto_update": false,
+    "proxy_rank_accounts": false,
+    "agy_launcher": false,
     "limits": {
       "memory_high_gib": 0,
       "memory_max_gib": 0,
@@ -71,6 +74,7 @@
     "profile": "balanced",
     "timers": true,
     "cleanup": false,
+    "memory_zswap": false,
     "budgets_gib": {},
     "agent_limits": {
       "cpu_quota_percent": 0,
@@ -89,8 +93,16 @@
       "ui"
     ]
   },
+  "hooks": {
+    "components": [
+      "alert"
+    ],
+    "claude_flow": false
+  },
   "network": {
     "login_server": "",
-    "join": false
+    "join": false,
+    "account": "",
+    "oidc_renew": false
   }
 }

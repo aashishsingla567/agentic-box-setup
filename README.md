@@ -1,10 +1,10 @@
-# agentic-box-setup
+# agentic-box-setup (`devbox`)
 
-Configurable provisioning for a Linux machine used for remote development and AI agents. Choose a machine profile, a package, an individual tool, or one setting. Plans are read-only; installation requires `--apply`.
+Unified CLI and declarative provisioning for a remote Linux agentic devbox. One repository owns machine setup, boot/unlock recovery, Tailnet OIDC renewal, proxy ops, storage accounting, bounded execution, and long-term health checks while delegating application features to the underlying OSS tools (`t3`, `tailscale`, `cli-proxy-api`, `systemd`, `timeshift`).
 
-See [what the repo can do](docs/CAPABILITIES.md), the [complete OS-to-ready runbook](docs/NEW-MACHINE.md), and the [setup/boot diagram](docs/SETUP-FLOW.html).
+See [what it manages](docs/CAPABILITIES.md), [configuration and scopes](docs/CONFIGURATION.md), the [OS-to-ready runbook](docs/NEW-MACHINE.md), and the [setup/boot diagram](docs/SETUP-FLOW.html).
 
-Adapters cover Linux Mint, Ubuntu and Debian with systemd and Python 3.10+. Mint/Ubuntu x86_64 is the existing deployment; other supported combinations have planning and fixture coverage, not a completed fresh-OS installation test. [Start from a new OS](docs/NEW-MACHINE.md) or [configure an existing machine](docs/CONFIGURATION.md).
+## Quickstart
 
 ```bash
 git clone https://github.com/aashishsingla567/agentic-box-setup.git
@@ -14,35 +14,37 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-The wizard chooses OS, profile and packages and saves a private JSON override. It does not install an OS. `--os-guide` provides the official installer handoff. Provider login, T3 Connect enrollment, SSH keys and encrypted-disk recovery remain explicit steps.
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin` (and `rig-panel` when the `desktop` profile or `devbox panel install` is run).
 
-Granular use:
+## Daily Operations & Post-Reboot Resume
 
 ```bash
-./install.sh --list
-./install.sh --profile minimal --plan
-./install.sh --only dev-tools.codex --apply                  # existing Node required
-./install.sh --only storage.audit --set storage.profile=heavy --apply
-./install.sh --only startup.ssh --stage configure --apply    # mounted home + SSH key required
-./install.sh --only runtime --stage verify                  # read-only probes
-./install.sh --set machine.os=linuxmint --os-guide
-./install.sh --config team.json --config host.local.json --set runtime.t3_port=4773 --show-config
+devbox up                      # resume workspace (after unlock), wait for proxy/T3, recover failed timers
+devbox status                  # unified view: home, tailnet + expiry, proxy models, T3 + Connect, storage warnings, timers
+devbox health --wait 45        # readiness probe (used by systemd boot/5-min timer)
+devbox doctor                  # inspect drift, failed services, pressure, and oversized T3 footprints
+devbox doctor --fix            # safe idempotent recovery (daemon-reload, restart safe failed oneshots; add --t3 for `t3 doctor`)
 ```
 
-Configuration precedence is **defaults → profile → config files in order → `--set` in order**. Objects merge; arrays replace. `--only package.component` overrides the package selection without silently installing unrelated components. Dependencies must already exist or be selected explicitly. Selection is additive: excluding something does not uninstall it. Completed actions remain if a later action fails; rerun the failed scope after fixing its prerequisites.
+> Note: On a locked eCryptfs home, `~/.local/bin/devbox` resides inside `$HOME`, so run `/usr/local/bin/agentic-startup unlock` (or `/usr/local/bin/agentic-startup up`) first after a reboot.
 
-| Package | Components | Purpose |
+## Subsystems
+
+| Command | Purpose | Delegates to OSS |
 | --- | --- | --- |
-| `base` | `packages`, `node` | apt prerequisites and verified user-local Node |
-| `dev-tools` | `opencode`, `codex`, `claude-code`, `cursor`, `antigravity`, `t3code`, `tailscale` | Individual CLIs; optional desktop apps |
-| `runtime` | `proxy`, `t3` | Fresh local proxy and supported T3 service launcher |
-| `startup` | `ssh`, `home`, `workspace`, `health` | Boot keys, mount safety, reconciliation and local readiness |
-| `storage` | `audit`, `system`, `limits` | Adaptive budgets/timers, optional system policy, agent CPU/I/O fairness |
-| `sleepless` | `cli`, `power` | On-demand inhibitor and explicit persistent power policy |
-| `rig-panel` | `ui` | Optional GTK desktop control panel |
+| `devbox setup` | Layered config (`--profile`, `--config`, `--set`, `--only`, `--plan`, `--apply`) | `apt`, `npm`, upstream installers |
+| `devbox startup` | Mount-safe guard, root-backed SSH keys, eCryptfs unlock, user-manager monitor | `ecryptfs-mount-private`, `sshd`, `systemd` |
+| `devbox tailnet` | Node status, expiry check, optional headless OIDC renewal (`seed`, `renew`) | `tailscaled`, `tailscale` |
+| `devbox proxy` | Loopback `cli-proxy-api` setup, idle-safe self-update, account reset ranking, `agy` launcher | `cli-proxy-api`, `t3 service` |
+| `devbox storage` | Deep read-only accounting, adaptive budgets, pressure-gated safe cache cleanup, underlay audit, zswap/sysctl | `timeshift` (read-only), `systemd-journald` |
+| `devbox run` | `heavy [--light]` flock serializer, `build` / `agent` cgroup slice runners | `systemd-run --user --scope` |
+| `devbox awake` | On-demand or persistent 24/7 lid-closed mode (`--on`, `--off`, `[cmd...]`) | `systemd-inhibit`, `logind`, `gsettings` |
+| `devbox hooks` / `alert` | Optional Claude preflight/rewrite hooks and bounded desktop blocker alerts | `notify-send`, Claude Code hooks |
+| `devbox panel` | Optional GTK4/libadwaita or text status panel | GTK4 / libadwaita |
 
-The default selection keeps storage cleanup off and leaves power policy unchanged. `minimal`, `headless-heavy`, `desktop` and `existing-machine` profiles are in [config/profiles](config/profiles). Headless/desktop profiles explicitly permit starting fresh runtime services; startup remains opt-in until runtime, authentication and SSH keys are ready.
+## Boundaries & Safety
 
-Existing repositories, agent conversations, credentials, databases, volumes and recovery snapshots are preserved. Unknown proxy configuration and modified managed files cause an actionable stop instead of being overwritten. Runtime installation never copies this machine's credentials to another host. `.env` accepts only an optional Tailscale auth key; it is never executed as shell code.
-
-Read the [configuration reference](docs/CONFIGURATION.md), [new-machine checklist](docs/NEW-MACHINE.md), [runtime guide](packages/runtime/README.md), [startup/recovery runbook](packages/startup/README.md), and [storage guide](packages/storage/README.md). The current eCryptfs installation needs **one remote home unlock per boot**. Fully automatic encrypted startup remains a separately qualified migration requiring off-machine backup and recovery testing.
+- **No heroics:** `t3` owns T3 server updates (`t3 update`), Connect (`t3 connect`), database repair (`t3 doctor`), and T3 worktrees; `devbox storage` warns on large T3 footprints without touching worktrees or databases.
+- **Public-repo safe:** Zero hardcoded hostnames, org domains, emails, or credentials. Private overrides (`*.local.json`, `.env`, `~/.config/devbox/tailnet.env`) stay local.
+- **Root startup isolation:** System boot services execute root-owned `/usr/local/libexec/devbox-startup.py` (Python stdlib only), never user-writable `~/.local/bin`.
+- **Conservative defaults:** Automated storage cleanup, persistent power overrides, headless OIDC renewal, proxy auto-update, and hooks start disabled until opted in.

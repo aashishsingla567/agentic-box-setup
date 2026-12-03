@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Headscale node key expiry every 3 hours and renew when under 30h left
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*-*-* 00/3:17:00
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,12 @@
+[Unit]
+Description=Compressed swap cache for development workloads
+After=systemd-modules-load.service systemd-sysctl.service
+ConditionPathExists=/sys/module/zswap/parameters/enabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dev-memory-setup
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

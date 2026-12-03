@@ -1,0 +1,11 @@
+[Unit]
+Description=Renew OIDC tailnet node auth via Brave under Xvfb
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/.local/share/devbox/tailnet-oidc
+ExecStart=/usr/bin/xvfb-run -a @NODE@ %h/.local/share/devbox/tailnet-oidc/renew.mjs
+EnvironmentFile=-%h/.config/tailnet-renew.env
+EnvironmentFile=-%h/.config/devbox/tailnet.env
+TimeoutStartSec=300
