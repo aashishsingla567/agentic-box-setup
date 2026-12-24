@@ -137,8 +137,7 @@ class HeavyTests(unittest.TestCase):
                 rc = m.run_cli(["heavy", "true"])
 
             assert rc == 0
-            assert "[heavy] queued; holders:" in stderr.getvalue()
-            assert "cargo test" in stderr.getvalue()
+            assert stderr.getvalue() == "[heavy] waiting for: cargo test (since 12:00:00)\n"
 
 
 class ScopedRunTests(unittest.TestCase):

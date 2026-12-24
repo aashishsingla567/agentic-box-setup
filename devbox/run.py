@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 from pathlib import Path
 
@@ -57,16 +58,18 @@ def _current_cgroup() -> str:
 
 
 def _read_slot_holders(slots: tuple[Path, Path]) -> str:
-    holders = []
+    holders: list[str] = []
     for slot in slots:
         owner = Path(f"{slot}.owner")
         try:
             text = owner.read_text().strip()
         except OSError:
             continue
-        if text:
-            holders.append(text)
-    return ";".join(holders)
+        _, _, command = text.partition(" :: ")
+        started = text.split()[1:2]
+        if command and command not in holders:
+            holders.append(f"{textwrap.shorten(command, 80)} (since {started[0]})")
+    return " and ".join(holders) or "another command"
 
 
 def _write_owner(slot: Path, pid: int, command: list[str]) -> None:
@@ -162,7 +165,7 @@ def run_heavy(argv: list[str]) -> int:
 
         if not acquired:
             holders = _read_slot_holders(slots)
-            print(f"[heavy] queued; holders: {holders}", file=sys.stderr, flush=True)
+            print(f"[heavy] waiting for: {holders}", file=sys.stderr, flush=True)
             fcntl.flock(f1.fileno(), fcntl.LOCK_EX)
             fcntl.flock(f2.fileno(), fcntl.LOCK_EX)
 
@@ -234,13 +237,15 @@ def run_cli(argv: list[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         _usage_error("subcommand required: heavy, build, or agent")
-    if args[0] in ("-h", "--help"):
+    if args[0] in ("-h", "--help") or args[1:2] in (["-h"], ["--help"]):
         print(
-            "usage: devbox run {heavy [--light]|build|agent} [--] <command...>\n\n"
-            "Subcommands:\n"
-            "  heavy [--light] <cmd...>  Serialize heavy commands via flock slots (or bounded --light lane)\n"
-            "  build <cmd...>            Run build command in devbox-builds.slice\n"
-            "  agent <cmd...>            Run agent command in devbox-agents.slice"
+            "usage: devbox run {heavy [--light] | build | agent} [--] <command...>\n\n"
+            "Keep a big command from slowing down everything else.\n\n"
+            "  heavy          wait until no other heavy command runs, then run it\n"
+            "  heavy --light  run it now, with little CPU and memory\n"
+            "  build          run it now, with up to 4 GB of memory\n"
+            "  agent          run it now, with up to 2.5 GB of memory\n\n"
+            "`heavy <command>` is short for `devbox run heavy <command>`."
         )
         return 0
     sub, rest = args[0], args[1:]
@@ -258,7 +263,6 @@ def set_persistent_awake(enabled: bool) -> None:
     if enabled:
         _run(*prefix, "mkdir", "-p", str(SLEEPLESS_CONF_DEST.parent))
         _run(*prefix, "install", "-Dm644", str(ROOT / "assets/systemd/sleepless.conf"), str(SLEEPLESS_CONF_DEST))
-        print("logind policy applies after its next restart; no login sessions were interrupted.")
         for schema, key, value in GSETTINGS_KEYS:
             with contextlib.suppress(OSError):
                 subprocess.run(
@@ -267,11 +271,10 @@ def set_persistent_awake(enabled: bool) -> None:
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-        print("24/7 mode ON — safe to close the lid")
+        print("The machine will stay awake, also with the lid closed. This starts with the next reboot.")
     else:
         _run(*prefix, "rm", "-f", str(SLEEPLESS_CONF_DEST))
-        print("logind policy applies after its next restart; no login sessions were interrupted.")
-        print("24/7 mode OFF (system defaults)")
+        print("The machine will use its normal sleep settings. This starts with the next reboot.")
 
 
 def awake_cli(argv: list[str] | None = None) -> int:
@@ -307,6 +310,7 @@ def awake_cli(argv: list[str] | None = None) -> int:
         cmd = args
     else:
         cmd = ["sleep", "infinity"]
+        print("Keeping the machine awake. Press Ctrl+C to stop.", flush=True)
 
     os.execvp(
         "systemd-inhibit",

@@ -204,7 +204,7 @@ class UnifiedCliTests(unittest.TestCase):
             assert health._configured_t3_port(home) == 4773
 
             with patch.object(health.run_mod, "SLEEPLESS_CONF_DEST", home / "nonexistent-sleepless.conf"):
-                assert "sleepless off" in health._check_power()
+                assert "normal sleep settings" in health._check_power()
 
             with (
                 patch.object(health.Path, "home", return_value=home),
@@ -212,13 +212,11 @@ class UnifiedCliTests(unittest.TestCase):
                 patch.object(health, "_check_proxy", return_value="ok"),
                 patch.object(health, "_check_units", return_value="ok"),
                 patch.object(health, "_check_t3", return_value="ok"),
-                patch.object(health, "_check_power", return_value="system power defaults (sleepless off)"),
+                patch.object(health, "_check_power", return_value="uses the normal sleep settings"),
                 patch.object(health, "_failed_user_units", return_value=[]),
                 patch.object(health, "_timer_states", return_value={}),
                 patch.object(health, "_t3_status_text", return_value=None),
-                patch.object(
-                    health.tailnet, "tailnet_status", return_value={"online": True, "backend_state": "Running"}
-                ),
+                patch.object(health.tailnet, "tailnet_status", return_value={"online": True, "hours_remaining": None}),
             ):
                 summary = health.collect_status()
             assert summary["overall"] == "ready"

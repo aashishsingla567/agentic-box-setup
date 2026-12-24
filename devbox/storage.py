@@ -277,6 +277,21 @@ def filesystem(path: str | Path) -> dict:
     }
 
 
+def size(count: float) -> str:
+    """Write a number of bytes for a person."""
+    unit, value = ("GiB", count / GIB) if count >= GIB else ("MiB", count / 1024**2)
+    return f"{value:.0f} {unit}" if value >= 10 else f"{value:.1f} {unit}"
+
+
+def space_row(volumes: list[dict]) -> list[tuple[str, str, str]]:
+    """Return the free space for a report, unless a warning already names it."""
+    return [
+        ("ok", "disk", f"{size(volume['available'])} free of {size(volume['total'])}")
+        for volume in volumes[:1]
+        if not volume.get("low")
+    ]
+
+
 def category(path: Path, home: Path | None = None) -> str:
     home = _home() if home is None else home
     try:
@@ -583,14 +598,14 @@ def busy_reasons() -> list[str]:
     r = resources()
     reasons = []
     if r["load"][0] > max(1, (r["cpu_threads"] or 1) * 0.75):
-        reasons.append("CPU/load pressure")
+        reasons.append("the CPU is overloaded")
     if r["memory_available"] < max(2 * GIB, r["memory_total"] * 0.15):
-        reasons.append("low available memory")
-    for kind in ("memory", "io"):
+        reasons.append("memory is low")
+    for kind, resource in (("memory", "memory"), ("io", "the disk")):
         for line in r["pressure"].get(kind, "").splitlines():
             fields = line.split()
             if fields and fields[0] == "full" and float(fields[1].split("=")[1]) > 2:
-                reasons.append(f"{kind} stall pressure")
+                reasons.append(f"programs are waiting for {resource}")
     return reasons
 
 
@@ -667,7 +682,7 @@ def clean(cfg: dict, apply: bool = False) -> dict:
     if apply:
         reasons = busy_reasons()
         if active_cache_users():
-            reasons.append("development runtimes active; cache may be in use")
+            reasons.append("a package manager is running and may use the caches")
         if reasons:
             result["skipped"] = reasons
             return result
@@ -781,13 +796,18 @@ def check(cfg: dict) -> dict:
     volumes = [filesystem("/"), filesystem(home)]
     r = resources()
     warnings: list[str] = []
-    for volume in volumes:
+    for volume in {volume["device"]: volume for volume in reversed(volumes)}.values():
+        disk = f"the disk at {volume['path']}"
+        volume["low"] = volume["available"] < cfg["minimum_available_gib"] * GIB
         if volume["available"] < cfg["critical_available_gib"] * GIB:
-            warnings.append(f"{volume['path']}: CRITICAL available below emergency floor")
-        elif volume["available"] < cfg["minimum_available_gib"] * GIB:
-            warnings.append(f"{volume['path']}: available below free-space target")
+            warnings.append(f"{disk} is almost full, with {size(volume['available'])} free. Run: devbox storage clean")
+        elif volume["low"]:
+            target = f"{cfg['minimum_available_gib']} GiB"
+            warnings.append(
+                f"{disk} has {size(volume['available'])} free, under the {target} target. Run: devbox storage clean"
+            )
         if volume["inodes"] and volume["inodes_used"] / volume["inodes"] > 0.8:
-            warnings.append(f"{volume['path']}: inode usage exceeds 80%")
+            warnings.append(f"{disk} holds over 80% of the files it can. Run: df -i")
     warnings.extend(busy_reasons())
     snapshot_dir = Path("/timeshift/snapshots")
     snapshot_health: dict = {}
@@ -799,38 +819,40 @@ def check(cfg: dict) -> dict:
                 dates.append(float(data["created"]))
             snapshot_health = {"count": len(dates), "newest_created": max(dates) if dates else None}
             if not dates or time.time() - max(dates) > 14 * 86400:
-                warnings.append("Timeshift recovery snapshot missing or older than 14 days")
+                warnings.append("Timeshift made no snapshot in the last 14 days. Run: sudo timeshift --create")
         except (OSError, ValueError, KeyError) as error:
             snapshot_health = {"error": str(error)}
-            warnings.append("Timeshift snapshot freshness could not be checked")
+            warnings.append("Timeshift's snapshots could not be read. Run: sudo timeshift --list")
     audit_path = _state_dir() / "latest-audit.json"
     audit = None
     allocations = {}
+    audited = None
     if audit_path.exists():
         audit = json.loads(audit_path.read_text())
         allocations = audit.get("categories", {})
-        for name, size in allocations.items():
+        for name, allocated in allocations.items():
             budget = cfg["budgets_gib"].get(name)
-            if budget is not None and size > budget * GIB:
-                warnings.append(f"{name}: above {budget} GiB advisory budget (cached audit)")
-        age = time.time() - audit_path.stat().st_mtime
+            if budget is not None and allocated > budget * GIB:
+                warnings.append(f"{name.replace('-', ' ')}: {size(allocated)}, over the {budget} GiB budget")
+        measured = audit_path.stat().st_mtime
+        audited = dt.datetime.fromtimestamp(measured).astimezone().isoformat()
+        age = time.time() - measured
         if age > 8 * 86400:
-            warnings.append("deep audit older than 8 days")
+            warnings.append("disk use was last measured over 8 days ago. Run: devbox storage audit")
     else:
-        warnings.append("no deep audit available")
+        warnings.append("disk use was never measured. Run: devbox storage audit")
 
     footprint = _t3_footprint(home, audit)
     worktree_gib = cfg.get("t3_worktree_warning_gib", 10)
     backup_gib = cfg.get("t3_backup_warning_gib", 1)
     if footprint["worktrees_bytes"] > worktree_gib * GIB:
         warnings.append(
-            f"T3 worktrees footprint is {footprint['worktrees_bytes'] / GIB:.1f} GiB "
-            f"(above {worktree_gib} GiB; manage via T3, not auto-deleted)"
+            f"T3 worktrees use {size(footprint['worktrees_bytes'])}, over the {worktree_gib} GiB limit; "
+            "remove old ones in T3"
         )
     if footprint["backups_bytes"] > backup_gib * GIB:
         warnings.append(
-            f"T3 backup footprint is {footprint['backups_bytes'] / GIB:.1f} GiB "
-            f"(above {backup_gib} GiB; manage via T3, not auto-deleted)"
+            f"T3 backups use {size(footprint['backups_bytes'])}, over the {backup_gib} GiB limit; remove old ones in T3"
         )
 
     return {
@@ -840,6 +862,7 @@ def check(cfg: dict) -> dict:
         "warnings": warnings,
         "cleanup_enabled": cfg["cleanup_enabled"],
         "cached_allocations": allocations,
+        "audited": audited,
         "timeshift": snapshot_health,
         "t3_footprint": footprint,
     }
@@ -931,7 +954,7 @@ def configure_agent_limits(cfg: dict) -> None:
         f"CPUWeight={limits['cpu_weight']}",
         f"IOWeight={limits['io_weight']}",
     )
-    print("Agent CPU/I/O policy applied. Native T3 aggregate memory limits retained; no agents restarted.")
+    print("Agents now share the CPU and disk fairly. Running agents were not restarted.")
 
 
 def install_system_policy(cfg: dict) -> None:
@@ -1045,7 +1068,7 @@ def verify_storage(cfg: dict, component: str) -> None:
             or not Path("/etc/systemd/system/dev-memory-setup.service").is_file()
         ):
             raise RuntimeError("Memory zswap policy is missing")
-        print("System storage audit timer installed; inspect systemctl status dev-storage-system-audit.timer")
+        print("The weekly audit of the whole disk is on.\nRun: systemctl status dev-storage-system-audit.timer")
         return
     if component == "limits":
         run(
@@ -1136,7 +1159,7 @@ def run_underlay(mountpoint: str, output_path: str, inside_private_namespace: bo
             ],
         }
         atomic_json(output, result)
-        print(f"Under-mount audit saved: {output}")
+        print(f"Saved {output}. Nothing was changed.")
     finally:
         if mounted:
             subprocess.run(["umount", str(view)], check=True)
@@ -1144,13 +1167,48 @@ def run_underlay(mountpoint: str, output_path: str, inside_private_namespace: bo
     return proc.returncode
 
 
+def show_check(result: dict) -> None:
+    # The root timer runs this file alone, where the package is missing, and never gets here.
+    from devbox.startup import show_row
+
+    memory = result["resources"]
+    for row in space_row(result["filesystems"]):
+        show_row(*row)
+    show_row("ok", "memory", f"{size(memory['memory_available'])} available of {size(memory['memory_total'])}")
+    for warning in result["warnings"]:
+        show_row("warn", "machine", warning)
+    if result["audited"]:
+        day = dt.datetime.fromisoformat(result["audited"])
+        print(f"\nSpace used, measured on {day.day} {day:%b}:")
+        for name, allocated in sorted(result["cached_allocations"].items(), key=lambda item: -item[1]):
+            if allocated >= GIB:
+                print(f"{size(allocated):>10}  {name.replace('-', ' ')}")
+
+
+def show_clean(result: dict) -> None:
+    if result["skipped"]:
+        print("Skipped cleaning: " + ", ".join(result["skipped"]) + ".")
+    elif not result["files"]:
+        print("There are no old cache files to remove.")
+    elif result["apply"]:
+        print(f"Removed old cache files and freed {size(result['removed_bytes'])}.")
+    else:
+        freed = size(result["planned_bytes"])
+        print(f"{result['files']} old cache files can go, which frees {freed}. Nothing was removed.")
+        print("Run: devbox storage clean --apply")
+    for error in result.get("errors", []):
+        print(f"Kept {error['path']}: {error['error']}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="command", required=True)
-    init = sub.add_parser("init", help="Write adaptive budgets; preserves existing config")
+    parser = argparse.ArgumentParser(
+        prog="devbox storage", description="See what fills the disk, and remove old download caches."
+    )
+    sub = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+    init = sub.add_parser("init", help="write the settings file, with budgets that suit this disk")
     init.add_argument("--enable-cleanup", action="store_true")
     init.add_argument("--profile", choices=("heavy", "balanced"))
-    audit = sub.add_parser("audit", help="Deep read-only allocated/apparent accounting")
+    audit = sub.add_parser("audit", help="measure what uses the space; takes minutes, changes nothing")
     audit.add_argument("--root", action="append", default=[])
     audit.add_argument("--exclude", action="append", default=[])
     audit.add_argument("--output")
@@ -1159,11 +1217,17 @@ def main(argv: list[str] | None = None) -> int:
         "--encrypted-backing-root",
         help="Optional eCryptfs backing directory with matching root inode; omits aggregate apparent sizes",
     )
-    for name in ("status", "check", "maintain", "clean"):
-        command = sub.add_parser(name)
+    for name, about in (
+        ("status", "show free space, warnings and what uses the space"),
+        ("check", "the same as status, for the hourly timer"),
+        ("maintain", "check, and clean if the settings allow it, for the weekly timer"),
+        ("clean", "show which old cache files can go; --apply removes them"),
+    ):
+        command = sub.add_parser(name, help=about)
+        command.add_argument("--json", action="store_true", help="print all details, for scripts")
         if name == "clean":
-            command.add_argument("--apply", action="store_true", help="Otherwise only plan")
-    underlay = sub.add_parser("underlay", help="Read-only audit below a mount, using a private mount namespace")
+            command.add_argument("--apply", action="store_true", help="remove the files")
+    underlay = sub.add_parser("underlay", help="measure files hidden below a mount; changes nothing")
     underlay.add_argument("mountpoint", help="Mounted directory below /, e.g. /home/user")
     underlay.add_argument("output", help="Private JSON output path")
     underlay.add_argument("--inside-private-namespace", action="store_true", help=argparse.SUPPRESS)
@@ -1178,23 +1242,27 @@ def main(argv: list[str] | None = None) -> int:
         if args.enable_cleanup:
             cfg["cleanup_enabled"] = True
         atomic_json(_config_path(), cfg)
-        print(f"Configuration: {_config_path()}; cleanup_enabled={cfg['cleanup_enabled']}")
+        print(f"Saved {_config_path()}. Cleaning is {'on' if cfg['cleanup_enabled'] else 'off'}.")
         return 0
     cfg = config()
     state = _state_dir()
     if args.command in {"status", "check"}:
         result = check(cfg)
         atomic_json(state / "latest-check.json", result)
-        print(json.dumps(result, indent=2))
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            show_check(result)
         return 1 if result["warnings"] else 0
     with lock("audit" if args.command == "audit" else "maintenance"):
         if args.command == "audit":
             latest = state / "latest-audit.json"
             if args.scheduled and latest.exists() and time.time() - latest.stat().st_mtime < 7 * 86400:
-                print(json.dumps({"skipped": ["audit less than seven days old"], "timestamp": stamp()}))
+                print("Skipped: the last audit is less than 7 days old.")
                 return 0
-            if args.scheduled and busy_reasons():
-                print(json.dumps({"skipped": busy_reasons(), "timestamp": stamp()}))
+            reasons = busy_reasons() if args.scheduled else []
+            if reasons:
+                print("Skipped: " + ", ".join(reasons) + ".")
                 return 0
             roots = [Path(p).expanduser().absolute() for p in (args.root or cfg["audit_roots"])]
             # Avoid duplicate accounting from explicitly overlapping roots.
@@ -1218,15 +1286,25 @@ def main(argv: list[str] | None = None) -> int:
                     "counts": result["counts"],
                 },
             )
-            print(f"Audit saved: {output}; {result['counts'].get('errors', 0)} scan errors")
-            return 1 if result["counts"].get("errors") else 0
+            errors = result["counts"].get("errors", 0)
+            print(f"Saved {output}." + (f" {errors} files could not be read." if errors else ""))
+            print("Run: devbox storage status")
+            return 1 if errors else 0
         if args.command == "clean":
             result = clean(cfg, args.apply)
         else:
             result = {"check": check(cfg), "timestamp": stamp()}
-            result["cleanup"] = clean(cfg, True) if cfg["cleanup_enabled"] else {"skipped": ["cleanup disabled"]}
+            result["cleanup"] = (
+                clean(cfg, True) if cfg["cleanup_enabled"] else {"skipped": ["it is off in the settings"]}
+            )
         atomic_json(state / "latest-maintenance.json", result)
-        print(json.dumps(result, indent=2))
+        if args.json:
+            print(json.dumps(result, indent=2))
+        else:
+            if "check" in result:
+                show_check(result["check"])
+                print()
+            show_clean(result.get("cleanup", result))
         return 1 if result.get("errors") or result.get("cleanup", {}).get("errors") else 0
 
 
@@ -1235,7 +1313,7 @@ def run_cli(argv: list[str] | None = None) -> int:
     try:
         return main(argv)
     except (OSError, ValueError, RuntimeError) as error:
-        print(f"dev-storage: {error}", file=sys.stderr)
+        print(f"devbox storage: {error}", file=sys.stderr)
         return 2
 
 

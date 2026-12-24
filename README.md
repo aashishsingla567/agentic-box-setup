@@ -19,12 +19,28 @@ Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage
 ## Daily Operations & Post-Reboot Resume
 
 ```bash
-devbox up                      # resume workspace (after unlock), wait for proxy/T3, recover failed timers
-devbox status                  # unified view: home, tailnet + expiry, proxy models, T3 + Connect, storage warnings, timers
-devbox health --wait 45        # readiness probe (used by systemd boot/5-min timer)
-devbox doctor                  # inspect drift, failed services, pressure, and oversized T3 footprints
-devbox doctor --fix            # safe idempotent recovery (daemon-reload, restart safe failed oneshots; add --t3 for `t3 doctor`)
+devbox status          # is everything running?
+devbox doctor          # only what is wrong
+devbox doctor --fix    # start failed services again where that is safe
+devbox up              # start everything after a reboot
+devbox storage         # free space, and what uses the rest
+devbox --help          # the other commands
 ```
+
+Each line of a report says `ok`, `warn` or `FAIL`. A problem comes with the command to run, if there is one:
+
+```console
+$ devbox status
+ok    proxy      ready, 45 models
+FAIL  t3         does not answer on port 3773
+                 Run: systemctl --user restart t3code
+ok    tailscale  online, key valid for 45 h
+warn  machine    memory is low
+
+NOT READY: 1 failed, 1 to look at
+```
+
+Scripts can add `--json` to `status`, `doctor`, `health`, `storage status`, `startup status`, `proxy status` and `tailnet status`. Services wait for `devbox health`, which exits with 0 once everything works.
 
 > Note: On a locked eCryptfs home, `~/.local/bin/devbox` resides inside `$HOME`, so run `/usr/local/bin/agentic-startup unlock` (or `/usr/local/bin/agentic-startup up`) first after a reboot.
 

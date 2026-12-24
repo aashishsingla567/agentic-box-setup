@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import urllib.request
 from pathlib import Path
 
@@ -140,14 +141,14 @@ def install_node(cfg: dict) -> None:
         if line not in old:
             with path.open("a") as out:
                 out.write("\n# agentic-box managed PATH\n" + line + "\n")
-    print("Node installed in a user prefix. Start a new login shell for its PATH.")
+    print("Node is installed. Open a new terminal to use it.")
 
 
 def verify_tool(component: str) -> None:
     cmd = TOOLS_BIN[component]
     if not shutil.which(cmd):
         raise RuntimeError("Missing command: " + cmd)
-    print(component + ": command available")
+    print(component + ": installed")
 
 
 def _configure_startup_transaction(cfg: dict, components: list[str], runner=subprocess.run) -> None:
@@ -186,7 +187,7 @@ def _verify_startup() -> None:
     status = json.loads(p.stdout)
     if p.returncode not in (0, 1) or status.get("state") not in ("locked", "starting", "ready", "degraded"):
         raise RuntimeError("Startup verification failed")
-    print("Startup readiness: " + status["state"] + " (external authenticated UI remains unverified)")
+    print("Startup: " + status["state"])
 
 
 def execute_step(step: dict, cfg: dict, env: dict[str, str], runner=subprocess.run) -> None:
@@ -295,7 +296,7 @@ def wizard(output: str | Path) -> None:
         cfg["packages"] = selected.split(",")
     cfg_mod.validate(cfg_mod.merge(cfg_mod.DEFAULTS, cfg))
     saved = cfg_mod.save_config(output, cfg)
-    print("Saved " + str(saved) + "; no packages were installed.")
+    print(f"Saved {saved}. Nothing was installed.\nRun: devbox setup --config {saved} --plan")
 
 
 def print_os_guide(cfg: dict) -> None:
@@ -320,7 +321,8 @@ def list_catalog() -> None:
 
 def run_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="devbox setup", description="Layered provisioning for a Linux agentic devbox."
+        prog="devbox setup",
+        description="Install and configure this machine. Without --apply, this only shows the plan.",
     )
     parser.add_argument("--config", action="append", default=[])
     parser.add_argument("--profile", choices=list(cfg_mod.PROFILES))
@@ -328,12 +330,12 @@ def run_cli(argv: list[str] | None = None) -> int:
     parser.add_argument("--only", help="comma-separated packages or package.component selectors")
     parser.add_argument("--tools", help="shorthand for --only dev-tools.TOOL,...")
     parser.add_argument("--stage", choices=["all", "install", "configure", "verify"], default="all")
-    parser.add_argument("--plan", action="store_true")
-    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--plan", action="store_true", help="show the steps and change nothing (the default)")
+    parser.add_argument("--apply", action="store_true", help="do the steps")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--show-config", action="store_true")
-    parser.add_argument("--list", action="store_true")
-    parser.add_argument("--wizard", action="store_true")
+    parser.add_argument("--list", action="store_true", help="list the profiles and packages")
+    parser.add_argument("--wizard", action="store_true", help="ask questions and save a settings file")
     parser.add_argument("--output", default="machine.local.json")
     parser.add_argument("--os-guide", action="store_true")
     parser.add_argument("--no-shims", action="store_true", help="do not create compatibility symlinks in ~/.local/bin")
@@ -358,7 +360,7 @@ def run_cli(argv: list[str] | None = None) -> int:
         cfg = cfg_mod.load_config(args.profile, args.config, args.overrides)
     except (OSError, ValueError, KeyError):
         # Never echo raw `--set` values on validation error (may contain test sentinels/secrets).
-        print("Invalid configuration or override.", file=sys.stderr)
+        print("A setting is wrong. Check the file you gave with --config, and each --set.", file=sys.stderr)
         return 2
 
     if args.os_guide:
@@ -382,16 +384,26 @@ def run_cli(argv: list[str] | None = None) -> int:
         if args.json:
             print(json.dumps(result, indent=2))
         else:
-            print(f"Plan ({result['os']} / {result['architecture']}): {len(result['steps'])} step(s)")
+            print(f"The plan for {result['os']} on {result['architecture']}:\n")
+            stages: dict[str, list[str]] = {}
             for step in result["steps"]:
-                print(f"  - {step['stage']}: {step['package']}.{step['component']}")
+                stages.setdefault(step["stage"], []).append(f"{step['package']}.{step['component']}")
+            for stage, components in stages.items():
+                first, rest = f"  {stage:<9}  ", " " * 13
+                print(
+                    textwrap.fill(
+                        ", ".join(components), 100, initial_indent=first, subsequent_indent=rest, break_on_hyphens=False
+                    )
+                )
+            if not result["errors"]:
+                print("\nNothing was changed.\nRun: devbox setup --apply, with the same options")
             for err in result["errors"]:
-                print("ERROR: " + err, file=sys.stderr)
+                print("Error: " + err, file=sys.stderr)
         return 1 if result["errors"] else 0
 
     if result["errors"]:
         for err in result["errors"]:
-            print("ERROR: " + err, file=sys.stderr)
+            print("Error: " + err, file=sys.stderr)
         return 1
 
     try:
