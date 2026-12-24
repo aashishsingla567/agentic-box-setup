@@ -23,7 +23,8 @@ private/
 *.egg-info/
 
 
-# Tool caches
+# Tool caches and builds
+build/
 .venv/
 .pytest_cache/
 .ruff_cache/

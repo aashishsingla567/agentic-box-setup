@@ -1,0 +1,47 @@
+//! Runs shell commands. Rattle's library can't start a process, so this calls libc.
+
+#![dialect(Rust)]
+
+use std::ffi::{CString, c_char, c_int, c_void};
+use std::os::linux;
+
+/// A check that takes longer than this has failed.
+const SECONDS: u32 = 10;
+
+unsafe extern "C" {
+    fn popen(command: *const c_char, mode: *const c_char) -> *mut c_void;
+    fn fileno(stream: *mut c_void) -> c_int;
+    fn pclose(stream: *mut c_void) -> c_int;
+}
+
+pub struct Output {
+    pub succeeded: bool,
+    pub text: String,
+}
+
+/// Runs a command that has no single quote, and returns all that it prints.
+pub fn run(command: &str) -> Output {
+    let failed = Output { succeeded: false, text: String::new() };
+    let bounded = format!("exec timeout -k 1 {SECONDS} sh -c '{command}' 2>&1 </dev/null");
+    let (Ok(bounded), Ok(mode)) = (CString::new(bounded), CString::new("re")) else { return failed };
+
+    let stream = unsafe { popen(bounded.as_ptr(), mode.as_ptr()) };
+    if stream.is_null() {
+        return failed;
+    }
+    let bytes = read_all(unsafe { fileno(stream) } as u32);
+    let status = unsafe { pclose(stream) };
+    Output { succeeded: status == 0, text: String::from_utf8_lossy(&bytes).to_string() }
+}
+
+fn read_all(descriptor: u32) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let count = linux::read(descriptor, &mut chunk);
+        if count <= 0 {
+            return bytes;
+        }
+        bytes.extend_from_slice(&chunk[..count as usize]);
+    }
+}

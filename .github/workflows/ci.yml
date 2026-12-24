@@ -27,6 +27,15 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run pyright
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/devbox-health
+          key: devbox-health-${{ hashFiles('health/build.sh') }}
+      - name: Build devbox-health
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          health/build.sh
       - run: uv run pytest
       - run: git ls-files -z '*.sh' | xargs -0 shellcheck
       - run: ./install.sh --profile headless-heavy --plan --json > /dev/null

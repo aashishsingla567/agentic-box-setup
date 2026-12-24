@@ -11,8 +11,8 @@ Configurable provisioning extension, checked on the existing Linux Mint devbox o
 Commands:
 
 ```bash
-python3 -m unittest discover -s tests -v
-python3 -m compileall -q bin/devbox devbox tests assets/hooks
+uv run pytest
+uv run pyright
 while IFS= read -r script; do bash -n "$script" || exit; done < <(git ls-files '*.sh')
 sudo systemd-analyze verify assets/systemd/agentic-home-guard@.service assets/systemd/agentic-startup@.service
 sudo unshare --mount --propagation private /usr/bin/python3 tests/mount_namespace.py

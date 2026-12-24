@@ -1,0 +1,357 @@
+//! What this machine needs. Each check is a shell command and a function that judges what it prints.
+
+#![dialect(Rust)]
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::json::Json;
+use crate::shell::Output;
+
+pub enum Level {
+    Ok,
+    Warn,
+    Fail,
+}
+
+pub struct Report {
+    pub level: Level,
+    pub detail: String,
+}
+
+pub struct Check {
+    pub name: &'static str,
+    pub command: &'static str,
+    pub judge: fn(&Output) -> Report,
+}
+
+/// Defines `ask KEY PATH`, which hides the key from the list of processes.
+macro_rules! with_proxy {
+    ($command:literal) => {
+        concat!(
+            "port=$(sed -nE \"s/^ *\\\"?port\\\"? *: *([0-9]+).*/\\1/p\" ~/.config/cli-proxy-api/config.yaml | head -n 1)\n",
+            "ask() { printf \"header = \\\"Authorization: Bearer %s\\\"\" \"$1\" | ",
+            "curl -s -m 8 -K - \"http://127.0.0.1:${port:-8317}$2\"; }\n",
+            $command,
+        )
+    };
+}
+
+pub fn all() -> [Check; 13] {
+    [
+        Check {
+            name: "t3",
+            command: "port=$(systemctl --user show t3code -p Environment | sed -nE \"s/.*T3CODE_PORT=([0-9]+).*/\\1/p\")
+                curl -s -m 8 -o /dev/null -w \"%{http_code}\" \"http://127.0.0.1:${port:-3773}/\"",
+            judge: t3,
+        },
+        Check {
+            name: "proxy",
+            command: with_proxy!(
+                "key=$(sed -n \"s/^CLIPROXY_API_KEY=//p\" ~/.config/environment.d/cliproxy.conf | tr -d \"\\042\\047\")
+                ask \"$key\" /v1/models"
+            ),
+            judge: proxy,
+        },
+        Check {
+            name: "accounts",
+            command: with_proxy!(
+                "read -r key < ~/.config/cli-proxy-api/management-secret.txt
+                ask \"$key\" /v0/management/auth-files"
+            ),
+            judge: accounts,
+        },
+        Check { name: "tailscale", command: "tailscale status --json --peers=false", judge: tailscale },
+        Check { name: "github", command: "gh auth status", judge: github },
+        Check { name: "git", command: "ssh -T -o BatchMode=yes -o ConnectTimeout=8 git@github.com", judge: git },
+        Check {
+            name: "tools",
+            command: "for tool in claude codex agy gh git node pnpm; do command -v $tool >/dev/null || echo $tool; done",
+            judge: tools,
+        },
+        Check {
+            name: "services",
+            command: "for scope in --user --system; do
+                systemctl $scope show \"*.service\" \"*.timer\" -p Id,ActiveState,SubState,UnitFileState,FragmentPath
+                echo
+                done",
+            judge: services,
+        },
+        Check {
+            name: "boot",
+            command: "systemctl --user is-enabled t3code cli-proxy-api
+                systemctl is-enabled tailscaled ssh NetworkManager
+                loginctl show-user $(id -u) -p Linger --value",
+            judge: boot,
+        },
+        Check { name: "disk", command: "df --output=pcent,ipcent /", judge: disk },
+        Check { name: "memory", command: "free -m", judge: memory },
+        Check { name: "heat", command: "cat /sys/class/thermal/thermal_zone*/temp", judge: heat },
+        Check {
+            name: "power",
+            command: "cat /sys/class/power_supply/*/online
+                manager=\"org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager\"
+                busctl get-property $manager HandleLidSwitch",
+            judge: power,
+        },
+    ]
+}
+
+fn ok(detail: String) -> Report {
+    Report { level: Level::Ok, detail }
+}
+
+fn warn(detail: String) -> Report {
+    Report { level: Level::Warn, detail }
+}
+
+fn fail(detail: String) -> Report {
+    Report { level: Level::Fail, detail }
+}
+
+fn t3(output: &Output) -> Report {
+    if output.text.trim() == "200" {
+        return ok("answers".to_string());
+    }
+    fail("does not answer. Run: systemctl --user restart t3code".to_string())
+}
+
+fn proxy(output: &Output) -> Report {
+    let models = match Json::parse(&output.text) {
+        Some(answer) => answer.get("data").items().len(),
+        None => 0,
+    };
+    if models == 0 {
+        return fail("offers no models. Run: systemctl --user restart cli-proxy-api".to_string());
+    }
+    ok(format!("{models} models"))
+}
+
+struct Provider {
+    name: String,
+    usable: u32,
+    total: u32,
+}
+
+/// An account that waits for the quota of one model counts as out of quota.
+fn accounts(output: &Output) -> Report {
+    let Some(answer) = Json::parse(&output.text) else {
+        return fail("the proxy does not list them".to_string());
+    };
+    let mut providers: Vec<Provider> = Vec::new();
+    for account in answer.get("files").items() {
+        if account.get("disabled").is_true() {
+            continue;
+        }
+        let usable = account.get("status").text() == "active"
+            && !account.get("unavailable").is_true()
+            && account.get("cooldowns").items().is_empty();
+        count(&mut providers, account.get("provider").text(), usable);
+    }
+    if providers.is_empty() {
+        return fail("none signed in".to_string());
+    }
+
+    let mut parts = Vec::new();
+    let mut spent = false;
+    for provider in &providers {
+        parts.push(format!("{} {}/{}", provider.name, provider.usable, provider.total));
+        spent = spent || provider.usable == 0;
+    }
+    let detail = format!("with quota: {}", parts.join(", "));
+    if spent { warn(detail) } else { ok(detail) }
+}
+
+fn count(providers: &mut Vec<Provider>, name: &str, usable: bool) {
+    let more = if usable { 1 } else { 0 };
+    for provider in providers.iter_mut() {
+        if provider.name.as_str() == name {
+            provider.usable += more;
+            provider.total += 1;
+            return;
+        }
+    }
+    providers.push(Provider { name: name.to_string(), usable: more, total: 1 });
+}
+
+fn tailscale(output: &Output) -> Report {
+    let Some(answer) = Json::parse(&output.text) else {
+        return fail("does not answer. Run: tailscale status".to_string());
+    };
+    let node = answer.get("Self");
+    let Some(expiry) = seconds_since_1970(node.get("KeyExpiry").text()) else {
+        if node.get("Online").is_true() {
+            return ok("online, the key does not expire".to_string());
+        }
+        return fail("offline. Run: tailscale status".to_string());
+    };
+
+    let left = expiry - now();
+    if left <= 0 {
+        return fail("the key has expired. Run: systemctl --user start tailnet-renew".to_string());
+    }
+    if !node.get("Online").is_true() {
+        return fail("offline. Run: tailscale status".to_string());
+    }
+    let hours = left / 3600;
+    if hours < 24 {
+        return warn(format!("the key expires in {hours} h. Run: systemctl --user start tailnet-renew"));
+    }
+    ok(format!("online, key valid for {hours} h"))
+}
+
+fn github(output: &Output) -> Report {
+    if output.succeeded {
+        return ok("signed in".to_string());
+    }
+    fail("not signed in, or no internet. Run: gh auth status".to_string())
+}
+
+/// GitHub ends the connection with status 1 even if it accepts the key.
+fn git(output: &Output) -> Report {
+    if output.text.contains("successfully authenticated") {
+        return ok("GitHub accepts the SSH key".to_string());
+    }
+    fail("GitHub does not accept the SSH key. Run: ssh -T git@github.com".to_string())
+}
+
+fn tools(output: &Output) -> Report {
+    let missing = words(&output.text);
+    if missing.is_empty() {
+        return ok("all installed".to_string());
+    }
+    fail(format!("missing: {}", missing.join(", ")))
+}
+
+/// Judges only the units that belong to this setup. Some of the system's fail with no desktop, which is harmless.
+fn services(output: &Output) -> Report {
+    let mut broken: Vec<String> = Vec::new();
+    let mut seen = 0u32;
+    for unit in output.text.split("\n\n") {
+        let path = property(unit, "FragmentPath");
+        if !path.starts_with("/etc/systemd/system/") && !path.contains("/.config/systemd/user/") {
+            continue;
+        }
+        seen += 1;
+        let (name, state) = (property(unit, "Id"), property(unit, "SubState"));
+        let stopped_timer = name.ends_with(".timer")
+            && property(unit, "UnitFileState") == "enabled"
+            && state != "waiting"
+            && state != "running";
+        if property(unit, "ActiveState") == "failed" {
+            broken.push(format!("{name} failed"));
+        } else if stopped_timer {
+            broken.push(format!("{name} will not run again"));
+        }
+    }
+    if seen == 0 {
+        return fail("unreadable. Run: systemctl --user status".to_string());
+    }
+    if broken.is_empty() { ok("none failed, all timers run".to_string()) } else { fail(broken.join(", ")) }
+}
+
+fn property<'a>(unit: &'a str, name: &str) -> &'a str {
+    for line in unit.lines() {
+        if let Some((key, value)) = line.split_once('=') {
+            if key == name {
+                return value;
+            }
+        }
+    }
+    ""
+}
+
+fn boot(output: &Output) -> Report {
+    if words(&output.text).join(" ") == "enabled enabled enabled enabled enabled yes" {
+        return ok("everything starts by itself".to_string());
+    }
+    fail("something will not start after a reboot. Run: devbox startup status".to_string())
+}
+
+fn disk(output: &Output) -> Report {
+    let mut used = Vec::new();
+    for word in words(&output.text) {
+        if let Some(Ok(percent)) = word.strip_suffix("%").map(|number| number.parse::<u32>()) {
+            used.push(percent);
+        }
+    }
+    let (Some(space), Some(inodes)) = (used.first().copied(), used.get(1).copied()) else {
+        return fail("unreadable. Run: df /".to_string());
+    };
+    let detail = format!("{space}% of space and {inodes}% of inodes used");
+    if space >= 95 || inodes >= 95 {
+        fail(detail)
+    } else if space >= 85 || inodes >= 85 {
+        warn(detail)
+    } else {
+        ok(detail)
+    }
+}
+
+fn memory(output: &Output) -> Report {
+    for line in output.text.lines() {
+        let columns = words(line);
+        if columns.first().copied() != Some("Mem:") {
+            continue;
+        }
+        let (Some(total), Some(available)) = (number(&columns, 1), number(&columns, 6)) else { break };
+        let detail = format!("{available} of {total} MB available");
+        return if available < total / 10 { warn(detail) } else { ok(detail) };
+    }
+    fail("unreadable. Run: free".to_string())
+}
+
+fn number(columns: &[&str], index: usize) -> Option<u64> {
+    columns.get(index)?.parse::<u64>().ok()
+}
+
+/// The board powers off at 100 degrees.
+fn heat(output: &Output) -> Report {
+    let mut hottest = 0;
+    for word in words(&output.text) {
+        if let Ok(thousandths) = word.parse::<u32>() {
+            if thousandths / 1000 > hottest {
+                hottest = thousandths / 1000;
+            }
+        }
+    }
+    let detail = format!("{hottest} C");
+    if hottest >= 95 { warn(detail) } else { ok(detail) }
+}
+
+fn power(output: &Output) -> Report {
+    let text = words(&output.text).join(" ");
+    let supplies = text.split(" s ").next().unwrap_or("");
+    if supplies.contains("0") && !supplies.contains("1") {
+        return warn("on battery".to_string());
+    }
+    if !text.ends_with("s \"ignore\"") {
+        return warn("closing the lid stops the machine. Run: devbox awake --on".to_string());
+    }
+    ok("plugged in, keeps running with the lid closed".to_string())
+}
+
+fn words(text: &str) -> Vec<&str> {
+    text.split_whitespace().collect()
+}
+
+fn now() -> i64 {
+    match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(elapsed) => elapsed.as_secs() as i64,
+        Err(_) => 0,
+    }
+}
+
+/// Reads a UTC time such as 2026-12-24T10:00:00Z. Tailscale writes the year 1 for a key that never expires.
+fn seconds_since_1970(time: &str) -> Option<i64> {
+    let part = |from: usize, to: usize| -> Option<i64> { time.get(from..to)?.parse::<i64>().ok() };
+    let (year, month, day) = (part(0, 4)?, part(5, 7)?, part(8, 10)?);
+    let (hour, minute, second) = (part(11, 13)?, part(14, 16)?, part(17, 19)?);
+    if year < 1970 {
+        return None;
+    }
+
+    // Counts from March, so that a leap day ends its year.
+    let (year, month) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 719469;
+    Some(days * 86400 + hour * 3600 + minute * 60 + second)
+}
