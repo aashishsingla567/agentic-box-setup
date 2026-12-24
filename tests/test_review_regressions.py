@@ -3,7 +3,6 @@
 import json
 import os
 import subprocess
-import sys
 import tempfile
 import threading
 import unittest
@@ -11,13 +10,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+import pytest
 
-from devbox import config as provision  # noqa: E402
-from devbox import proxy as runtime  # noqa: E402
-from devbox import setup, startup  # noqa: E402
+from devbox import config as provision
+from devbox import proxy as runtime
+from devbox import setup, startup
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReviewRegressions(unittest.TestCase):
@@ -27,21 +26,21 @@ class ReviewRegressions(unittest.TestCase):
             with self.subTest(state=state), patch.object(setup.subprocess, "run", return_value=result):
                 setup._verify_startup()
         result = subprocess.CompletedProcess([], 2, json.dumps({"state": "degraded"}), "")
-        with patch.object(setup.subprocess, "run", return_value=result), self.assertRaises(RuntimeError):
+        with patch.object(setup.subprocess, "run", return_value=result), pytest.raises(RuntimeError):
             setup._verify_startup()
 
     def test_startup_verification_runs_one_status_probe(self):
         steps = provision.plan(provision.DEFAULTS, "startup", "verify", actual={"ID": "ubuntu"}, arch="x86_64")["steps"]
         calls = []
         ok_status = subprocess.CompletedProcess([], 0, json.dumps({"state": "ready"}), "")
-        with patch.object(setup.subprocess, "run", side_effect=lambda argv, **kw: calls.append(argv) or ok_status):
+        with patch.object(setup.subprocess, "run", side_effect=lambda argv, **_kw: calls.append(argv) or ok_status):
             setup.execute_steps(steps, provision.DEFAULTS, {})
-        self.assertEqual(len(calls), 1)
+        assert len(calls) == 1
 
     def test_unsupported_exact_node_release_is_rejected_before_install(self):
         for version in ("22.15.0", "24.9.0"):
             cfg = provision.override(provision.DEFAULTS, "base.node_version=" + json.dumps(version))
-            with self.assertRaises(ValueError):
+            with pytest.raises(ValueError, match="Use Node"):
                 provision.validate(cfg)
         for version in ("22.16.0", "24.10.0", "24"):
             provision.validate(provision.override(provision.DEFAULTS, "base.node_version=" + json.dumps(version)))
@@ -51,10 +50,10 @@ class ReviewRegressions(unittest.TestCase):
             path = Path(folder) / ".config/cli-proxy-api/config.yaml"
             path.parent.mkdir(parents=True)
             path.write_text("original: provider-config\n")
-            with self.assertRaisesRegex(RuntimeError, "Existing proxy configuration"):
+            with pytest.raises(RuntimeError, match="Existing proxy configuration"):
                 runtime.configure_proxy(provision.DEFAULTS)
-            self.assertFalse((Path(folder) / ".config/environment.d/cliproxy.conf").exists())
-            self.assertEqual(path.read_text(), "original: provider-config\n")
+            assert not (Path(folder) / ".config/environment.d/cliproxy.conf").exists()
+            assert path.read_text() == "original: provider-config\n"
 
     def test_opencode_available_after_fresh_installer_without_new_shell(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -86,10 +85,10 @@ exit 1
                 capture_output=True,
                 text=True,
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("installed-fixture", result.stdout)
+            assert result.returncode == 0, result.stderr
+            assert "installed-fixture" in result.stdout
             with patch.object(provision.Path, "home", return_value=home):
-                self.assertIn(str(home / ".opencode/bin"), provision.environment(provision.DEFAULTS)["PATH"].split(":"))
+                assert str(home / ".opencode/bin") in provision.environment(provision.DEFAULTS)["PATH"].split(":")
 
     def test_malformed_model_payloads_report_unavailable(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -99,12 +98,12 @@ exit 1
             for payload in ([], None, {"data": "wrong"}, {"data": None}):
                 body = json.dumps(payload).encode()
                 with patch.object(startup, "http_status", return_value=(200, body)):
-                    self.assertEqual(startup.proxy_probe({"home": folder})["state"], "unavailable")
+                    assert startup.proxy_probe({"home": folder})["state"] == "unavailable"
 
                 class Response:
                     status = 200
 
-                    def read(self, *args):
+                    def read(self, *_args, body=body):
                         return body
 
                     def __enter__(self):
@@ -114,13 +113,14 @@ exit 1
                         pass
 
                 class Opener:
-                    def open(self, *args, **kwargs):
+                    def open(self, *_args, **_kwargs):
                         return Response()
 
-                with patch.object(runtime.Path, "home", return_value=Path(folder)), patch.object(
-                    runtime.urllib.request, "build_opener", return_value=Opener()
+                with (
+                    patch.object(runtime.Path, "home", return_value=Path(folder)),
+                    patch.object(runtime, "loopback_opener", return_value=Opener()),
                 ):
-                    self.assertFalse(runtime.ready(8317))
+                    assert not runtime.ready(8317)
 
     def test_proxy_credentials_never_follow_http_redirects(self):
         received = []
@@ -129,10 +129,10 @@ exit 1
             def do_GET(self):
                 received.append((self.path, self.headers.get("Authorization")))
                 self.send_response(302)
-                self.send_header("Location", f"http://127.0.0.1:{self.server.server_port}/leaked")
+                self.send_header("Location", f"http://{self.headers['Host']}/leaked")
                 self.end_headers()
 
-            def log_message(self, *args):
+            def log_message(self, format, *args):
                 pass
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
@@ -146,11 +146,11 @@ exit 1
                 code, _ = startup.http_status(
                     f"http://127.0.0.1:{server.server_port}/v1/models", {"Authorization": "Bearer sentinel"}
                 )
-                self.assertEqual(code, 302)
+                assert code == 302
                 with patch.object(runtime.Path, "home", return_value=Path(folder)):
-                    self.assertFalse(runtime.ready(server.server_port))
-                self.assertEqual(len(received), 2)
-                self.assertTrue(all(path == "/v1/models" for path, _ in received))
+                    assert not runtime.ready(server.server_port)
+                assert len(received) == 2
+                assert all(path == "/v1/models" for path, _ in received)
         finally:
             server.shutdown()
             thread.join()

@@ -6,15 +6,16 @@ Python 3.10+ standard library only.
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
-from pathlib import Path
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,11 +71,9 @@ def _read_slot_holders(slots: tuple[Path, Path]) -> str:
 
 def _write_owner(slot: Path, pid: int, command: list[str]) -> None:
     owner = Path(f"{slot}.owner")
-    note = f"{pid} {time.strftime('%H:%M:%S')} w2 {os.getcwd()} :: {' '.join(command)}\n"
-    try:
+    note = f"{pid} {time.strftime('%H:%M:%S')} w2 {Path.cwd()} :: {' '.join(command)}\n"
+    with contextlib.suppress(OSError):
         owner.write_text(note)
-    except OSError:
-        pass
 
 
 def _clear_owner(slot: Path, pid: int) -> None:
@@ -149,9 +148,7 @@ def run_heavy(argv: list[str]) -> int:
 
     slots = HEAVY_SLOTS if HEAVY_SLOTS is not None else _default_heavy_slots()
     pid = os.getpid()
-    f1 = open(slots[0], "a")
-    f2 = open(slots[1], "a")
-    try:
+    with slots[0].open("a") as f1, slots[1].open("a") as f2:
         acquired = False
         try:
             fcntl.flock(f1.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -182,9 +179,6 @@ def run_heavy(argv: list[str]) -> int:
         finally:
             for slot in slots:
                 _clear_owner(slot, pid)
-    finally:
-        f2.close()
-        f1.close()
 
 
 def run_scoped(kind: str, argv: list[str]) -> int:
@@ -266,15 +260,13 @@ def set_persistent_awake(enabled: bool) -> None:
         _run(*prefix, "install", "-Dm644", str(ROOT / "assets/systemd/sleepless.conf"), str(SLEEPLESS_CONF_DEST))
         print("logind policy applies after its next restart; no login sessions were interrupted.")
         for schema, key, value in GSETTINGS_KEYS:
-            try:
+            with contextlib.suppress(OSError):
                 subprocess.run(
                     [GSETTINGS_BIN, "set", schema, key, value],
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-            except OSError:
-                pass
         print("24/7 mode ON — safe to close the lid")
     else:
         _run(*prefix, "rm", "-f", str(SLEEPLESS_CONF_DEST))
@@ -341,10 +333,9 @@ def _install_sleepless_cli() -> Path:
         with os.fdopen(fd, "wb") as stream:
             os.fchmod(stream.fileno(), 0o755)
             stream.write(wrapper)
-        os.replace(tmp_name, dest)
+        Path(tmp_name).replace(dest)
     finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        Path(tmp_name).unlink(missing_ok=True)
     return dest
 
 

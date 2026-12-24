@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -9,7 +10,6 @@ import os
 import platform
 import re
 import subprocess
-import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -86,7 +86,7 @@ def run(*args: str) -> subprocess.CompletedProcess:
 
 
 def download(url: str, path: str | Path) -> None:
-    with urllib.request.urlopen(url, timeout=60) as r, open(path, "wb") as f:
+    with urllib.request.urlopen(url, timeout=60) as r, Path(path).open("wb") as f:
         while True:
             block = r.read(1024 * 1024)
             if not block:
@@ -100,6 +100,8 @@ def safe_tar(archive: str | Path, destination: str | Path) -> None:
             name = Path(member.name)
             if name.is_absolute() or ".." in name.parts or not (member.isfile() or member.isdir()):
                 raise RuntimeError("Unsupported archive member")
+        # The fallback covers Python 3.10 and 3.11 point releases without PEP 706.
+        t.extraction_filter = getattr(tarfile, "data_filter", lambda member, _path: member)
         t.extractall(destination)
 
 
@@ -109,11 +111,12 @@ def managed_write(path: str | Path, data: bytes, mode: int = 0o600) -> None:
     stamp = path.with_name(path.name + ".agentic-sha256")
     if path.is_symlink() or stamp.is_symlink():
         raise RuntimeError("Managed file cannot be a symlink")
-    if path.exists():
-        if not stamp.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp.read_text().strip():
-            if path.read_bytes() == data:
-                return
-            raise RuntimeError("Existing unmanaged or modified config preserved: " + str(path))
+    if path.exists() and (
+        not stamp.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp.read_text().strip()
+    ):
+        if path.read_bytes() == data:
+            return
+        raise RuntimeError("Existing unmanaged or modified config preserved: " + str(path))
     for parent in path.parents:
         if parent.is_symlink():
             raise RuntimeError("Managed parent cannot be a symlink")
@@ -127,10 +130,9 @@ def managed_write(path: str | Path, data: bytes, mode: int = 0o600) -> None:
                 out.write(content)
                 out.flush()
                 os.fsync(out.fileno())
-            os.replace(name, target)
+            Path(name).replace(target)
         finally:
-            if os.path.exists(name):
-                os.unlink(name)
+            Path(name).unlink(missing_ok=True)
 
     replace(path, data, mode)
     replace(stamp, (hashlib.sha256(data).hexdigest() + "\n").encode(), 0o600)
@@ -168,10 +170,8 @@ def override(cfg: dict, assignment: str) -> dict:
     if "=" not in assignment:
         raise ValueError("--set expects key=value")
     key, value = assignment.split("=", 1)
-    try:
+    with contextlib.suppress(json.JSONDecodeError):
         value = json.loads(value)
-    except json.JSONDecodeError:
-        pass
     tree: object = value
     for part in reversed(key.split(".")):
         tree = {part: tree}
@@ -242,20 +242,29 @@ def validate(cfg: dict) -> dict:
         raise ValueError("runtime.proxy_version must be an exact release")
     major = int(cfg["base"]["node_version"].split(".")[0])
     parts = [int(part) for part in cfg["base"]["node_version"].split(".")]
-    if major < 22 or major == 23 or len(parts) > 1 and (major == 22 and parts[1] < 16 or major == 24 and parts[1] < 10):
+    if (
+        major < 22
+        or major == 23
+        or (len(parts) > 1 and ((major == 22 and parts[1] < 16) or (major == 24 and parts[1] < 10)))
+    ):
         raise ValueError("Use Node 22.16+, 24.10+ or newer")
     for key, value in cfg["dev-tools"]["versions"].items():
         if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", value):
             raise ValueError("Invalid tool version " + key)
     for key, value in cfg["storage"]["budgets_gib"].items():
-        if not isinstance(key, str) or key not in BUDGETS or type(value) not in (int, float) or not 0 <= value <= 100000:
+        if (
+            not isinstance(key, str)
+            or key not in BUDGETS
+            or type(value) not in (int, float)
+            or not 0 <= value <= 100000
+        ):
             raise ValueError("Invalid storage budget")
     for key, value in cfg["storage"]["agent_limits"].items():
         low, high = (0, 100000) if key == "cpu_quota_percent" else (1, 10000)
         if type(value) is not int or not low <= value <= high:
             raise ValueError("Invalid storage.agent_limits." + key)
     server = cfg["network"]["login_server"]
-    if not isinstance(server, str) or server and not re.fullmatch(r"https://[A-Za-z0-9.:-]+/?", server):
+    if not isinstance(server, str) or (server and not re.fullmatch(r"https://[A-Za-z0-9.:-]+/?", server)):
         raise ValueError("login_server must be an HTTPS origin")
     account = cfg["network"]["account"]
     if not isinstance(account, str) or (account and not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", account)):
@@ -276,7 +285,7 @@ def os_info(path: Path = Path("/etc/os-release")) -> dict[str, str]:
 
 def selections(cfg: dict, only: str | None) -> list[tuple[str, str]]:
     chosen: list[tuple[str, str]] = []
-    for selector in (only.split(",") if only is not None else cfg["packages"]):
+    for selector in only.split(",") if only is not None else cfg["packages"]:
         parts = selector.split(".")
         package = parts[0]
         if package not in COMPONENTS or len(parts) > 2:
@@ -302,10 +311,10 @@ def plan(
     actual = actual or os_info()
     arch = arch or platform.machine()
     problems = []
-    if sys.version_info < (3, 10):
-        problems.append("Python 3.10 or newer is required")
     if actual.get("ID") not in OS_CHOICES:
-        problems.append("Supported provisioning hosts are Linux Mint, Ubuntu and Debian; other distributions need adapters")
+        problems.append(
+            "Supported provisioning hosts are Linux Mint, Ubuntu and Debian; other distributions need adapters"
+        )
     if cfg["machine"]["os"] != "auto" and cfg["machine"]["os"] != actual.get("ID"):
         problems.append("Selected OS differs from installed OS; complete the OS installation handoff first")
     if arch not in ("x86_64", "aarch64", "arm64"):
