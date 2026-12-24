@@ -299,7 +299,6 @@ def category(path: Path, home: Path | None = None) -> str:
     except ValueError:
         text = str(path)
         for prefix, kind in (
-            ("/timeshift", "system-snapshots"),
             ("/var/lib/docker", "containers"),
             ("/var/lib/containerd", "containers"),
             ("/var/lib/libvirt", "virtual-machines"),
@@ -539,7 +538,6 @@ def defaults() -> dict:
     factor = min(total / 468, usable_budget / 370)
     base = {
         "os-apps": 35,
-        "system-snapshots": 30,
         "swap": 8,
         "project-source-and-data": 55,
         "git-history": 15,
@@ -809,20 +807,6 @@ def check(cfg: dict) -> dict:
         if volume["inodes"] and volume["inodes_used"] / volume["inodes"] > 0.8:
             warnings.append(f"{disk} holds over 80% of the files it can. Run: df -i")
     warnings.extend(busy_reasons())
-    snapshot_dir = Path("/timeshift/snapshots")
-    snapshot_health: dict = {}
-    if snapshot_dir.is_dir():
-        try:
-            dates = []
-            for info in snapshot_dir.glob("*/info.json"):
-                data = json.loads(info.read_text())
-                dates.append(float(data["created"]))
-            snapshot_health = {"count": len(dates), "newest_created": max(dates) if dates else None}
-            if not dates or time.time() - max(dates) > 14 * 86400:
-                warnings.append("Timeshift made no snapshot in the last 14 days. Run: sudo timeshift --create")
-        except (OSError, ValueError, KeyError) as error:
-            snapshot_health = {"error": str(error)}
-            warnings.append("Timeshift's snapshots could not be read. Run: sudo timeshift --list")
     audit_path = _state_dir() / "latest-audit.json"
     audit = None
     allocations = {}
@@ -863,7 +847,6 @@ def check(cfg: dict) -> dict:
         "cleanup_enabled": cfg["cleanup_enabled"],
         "cached_allocations": allocations,
         "audited": audited,
-        "timeshift": snapshot_health,
         "t3_footprint": footprint,
     }
 

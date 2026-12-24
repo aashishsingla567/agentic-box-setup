@@ -233,7 +233,7 @@ Optional system policy and native T3 agent fairness are independent selections:
 ./install.sh --config machine.local.json --only storage.limits --apply
 ```
 
-System policy bounds journald retention/writeback and adds a low-priority system audit timer. It does not prune Docker, change filesystem reserved blocks, manage Timeshift retention, install database services or create off-machine backups. Agent fairness reserves roughly one CPU thread for the host by default and retains native T3 aggregate memory limits. The optional `devbox-run build -- COMMAND` / `devbox-run agent -- COMMAND` wrappers bound newly launched commands; they do not take over every shell on the machine. Server cgroup limits and agent scopes are distinct.
+System policy bounds journald retention/writeback and adds a low-priority system audit timer. It does not prune Docker, change filesystem reserved blocks, install database services or create off-machine backups. Agent fairness reserves roughly one CPU thread for the host by default and retains native T3 aggregate memory limits. The optional `devbox-run build -- COMMAND` / `devbox-run agent -- COMMAND` wrappers bound newly launched commands; they do not take over every shell on the machine. Server cgroup limits and agent scopes are distinct.
 
 For an always-available laptop, explicitly select power configuration:
 
@@ -282,4 +282,4 @@ sudo agentic-startup uninstall --user "$USER"
 
 It checks hashes, restores its managed files/logout marker and leaves healthy work/data/networking in place. It is not a complete uninstaller for every selected application. Do not remove the protected home layer manually under a running workspace.
 
-Keep the nonsecret machine config, repo revision, OS release, installed versions and measured acceptance results as a recovery inventory. Back up repositories, conversations, worktrees, databases and volumes to verified off-machine capacity. Store credentials and encryption recovery material privately outside this public repo; provider sessions and machine identities are not transferred by copying JSON. Test restores. Storage checks and Timeshift freshness reporting are not a backup system.
+Keep the nonsecret machine config, repo revision, OS release, installed versions and measured acceptance results as a recovery inventory. Back up repositories, conversations, worktrees, databases and volumes to verified off-machine capacity. Store credentials and encryption recovery material privately outside this public repo; provider sessions and machine identities are not transferred by copying JSON. Test restores. Storage checks are not a backup system.

@@ -269,7 +269,6 @@ def collect_status(proxy_port: int | None = None, t3_port: int | None = None) ->
             "warnings": [f"disk use could not be checked: {_reason(exc)}"],
             "resources": {},
             "filesystems": [],
-            "timeshift": {},
             "cleanup_enabled": False,
         }
     failed_units = _failed_user_units()
@@ -283,7 +282,6 @@ def collect_status(proxy_port: int | None = None, t3_port: int | None = None) ->
             "warnings": storage_report.get("warnings", []),
             "resources": storage_report.get("resources", {}),
             "filesystems": storage_report.get("filesystems", []),
-            "timeshift": storage_report.get("timeshift", {}),
             "cleanup_enabled": storage_report.get("cleanup_enabled", False),
         },
         "overall": (

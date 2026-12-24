@@ -1,6 +1,6 @@
 # agentic-box-setup (`devbox`)
 
-Unified CLI and declarative provisioning for a remote Linux agentic devbox. One repository owns machine setup, boot/unlock recovery, Tailnet OIDC renewal, proxy ops, storage accounting, bounded execution, and long-term health checks while delegating application features to the underlying OSS tools (`t3`, `tailscale`, `cli-proxy-api`, `systemd`, `timeshift`).
+Unified CLI and declarative provisioning for a remote Linux agentic devbox. One repository owns machine setup, boot/unlock recovery, Tailnet OIDC renewal, proxy ops, storage accounting, bounded execution, and long-term health checks while delegating application features to the underlying OSS tools (`t3`, `tailscale`, `cli-proxy-api`, `systemd`).
 
 See [what it manages](docs/CAPABILITIES.md), [configuration and scopes](docs/CONFIGURATION.md), the [OS-to-ready runbook](docs/NEW-MACHINE.md), and the [setup/boot diagram](docs/SETUP-FLOW.html).
 
@@ -75,7 +75,7 @@ health/build.sh ~/.local/bin/devbox-health   # the first build downloads 112 MB
 | `devbox startup` | Mount-safe guard, root-backed SSH keys, eCryptfs unlock, user-manager monitor | `ecryptfs-mount-private`, `sshd`, `systemd` |
 | `devbox tailnet` | Node status, expiry check, optional headless OIDC renewal (`seed`, `renew`) | `tailscaled`, `tailscale` |
 | `devbox proxy` | Loopback `cli-proxy-api` setup, idle-safe self-update, account reset ranking, `agy` launcher | `cli-proxy-api`, `t3 service` |
-| `devbox storage` | Deep read-only accounting, adaptive budgets, pressure-gated safe cache cleanup, underlay audit, zswap/sysctl | `timeshift` (read-only), `systemd-journald` |
+| `devbox storage` | Deep read-only accounting, adaptive budgets, pressure-gated safe cache cleanup, underlay audit, zswap/sysctl | `systemd-journald` |
 | `devbox run` | `heavy [--light]` flock serializer, `build` / `agent` cgroup slice runners | `systemd-run --user --scope` |
 | `devbox awake` | On-demand or persistent 24/7 lid-closed mode (`--on`, `--off`, `[cmd...]`) | `systemd-inhibit`, `logind`, `gsettings` |
 | `devbox hooks` / `alert` | Optional Claude preflight/rewrite hooks and bounded desktop blocker alerts | `notify-send`, Claude Code hooks |

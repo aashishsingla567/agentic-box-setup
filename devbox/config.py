@@ -19,7 +19,6 @@ ROOT = Path(__file__).resolve().parent.parent
 
 BUDGETS = (
     "os-apps",
-    "system-snapshots",
     "swap",
     "project-source-and-data",
     "git-history",

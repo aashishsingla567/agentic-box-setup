@@ -101,7 +101,6 @@ class UnifiedCliTests(unittest.TestCase):
                 "warnings": ["stale audit"],
                 "resources": {},
                 "filesystems": [],
-                "timeshift": {},
                 "cleanup_enabled": False,
             },
         }
@@ -165,7 +164,6 @@ class UnifiedCliTests(unittest.TestCase):
                     "warnings": [],
                     "resources": {},
                     "filesystems": [],
-                    "timeshift": {},
                     "cleanup_enabled": False,
                 },
             ),
