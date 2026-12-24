@@ -330,8 +330,8 @@ class ProxyUpdaterAndRankerTests(unittest.TestCase):
         by_name = {row["name"]: row for row in ranked}
         assert "disabled.json" not in by_name
         assert "codex.json" not in by_name
-        assert by_name["probe.json"]["class"] == "probe"
-        assert by_name["overage-trap.json"]["class"] == "probe"
+        assert by_name["probe.json"]["class"] == "unknown"
+        assert by_name["overage-trap.json"]["class"] == "unknown"
         assert by_name["active-soon.json"]["class"] == "active"
         assert by_name["active-later.json"]["class"] == "active"
         assert by_name["paused-5h.json"]["class"] == "paused"
@@ -531,7 +531,7 @@ class TailnetHooksTests(unittest.TestCase):
                 ],
             ),
         ):
-            info = tailnet.tailnet_status(as_json=False)
+            info = tailnet.tailnet_status()
             assert info["backend_state"] == "Running"
             assert info["hours_left"] > 0
             assert info["renew_timer"]["active"] == "active"

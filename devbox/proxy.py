@@ -24,7 +24,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from devbox.config import ROOT, checked_release, managed_write, run, safe_tar
-from devbox.startup import loopback_opener
+from devbox.startup import loopback_opener, show_row
 
 DEFAULT_REPO = "router-for-me/CLIProxyAPI"
 DEFAULT_PORT = 8317
@@ -44,7 +44,7 @@ H_STATUS_5H = "Anthropic-Ratelimit-Unified-5h-Status"
 
 CLASS_PROBE, CLASS_ACTIVE, CLASS_PAUSED, CLASS_EXHAUSTED = 0, 1, 2, 3
 CLASS_NAMES = {
-    CLASS_PROBE: "probe",
+    CLASS_PROBE: "unknown",
     CLASS_ACTIVE: "active",
     CLASS_PAUSED: "paused",
     CLASS_EXHAUSTED: "exhausted",
@@ -321,7 +321,7 @@ def configure_proxy(cfg: dict) -> None:
         _install_unit_asset("cpa-soonest-reset.timer", enable=True, start=start_services)
     if cfg["runtime"].get("agy_launcher"):
         install_agy_launcher(home)
-    print("Proxy configured on loopback. Authenticate provider accounts explicitly; no key was printed.")
+    print("The proxy is set up, for this machine only. Now sign in to your model accounts.")
 
 
 def configure_t3_dependencies(cfg: dict) -> None:
@@ -715,11 +715,12 @@ def update_proxy(
         notify_alert(f"could not read versions (current='{cur}' latest='{latest}')")
         return 1
 
-    if check_only:
-        print(f"current {cur}, latest {latest}")
+    if version_ge(cur, latest):
+        print(f"The proxy is up to date, with version {cur}.")
         return 0
 
-    if version_ge(cur, latest):
+    if check_only:
+        print(f"Version {latest} is out, and you have {cur}.\nRun: devbox proxy update")
         return 0
 
     log(f"update available: {cur} -> {latest}")
@@ -933,6 +934,7 @@ def rank_accounts(
 
     changed = 0
     results: list[dict] = []
+    print(f"{'Order':<5}  {'State':<9}  {'Used':<4}  {'Resets':<16}  Account")
     for name, cls, reset, util, priority in ranking:
         util_text = "?" if util is None else f"{util:.0%}"
         action = "keep"
@@ -946,10 +948,8 @@ def rank_accounts(
                     {"name": name, "priority": priority},
                 )
             changed += 1
-        print(
-            f"{priority:>2} {CLASS_NAMES[cls]:<9} 7d-reset={_fmt_reset(reset):<16} "
-            f"used={util_text:<5} prio {current.get(name)}->{priority} [{action}] {name}"
-        )
+        position = len(results) + 1
+        print(f"{position:<5}  {CLASS_NAMES[cls]:<9}  {util_text:<4}  {_fmt_reset(reset):<16}  {name}")
         results.append(
             {
                 "name": name,
@@ -961,12 +961,16 @@ def rank_accounts(
                 "action": action,
             }
         )
-    suffix = " (dry run)" if dry_run or from_file is not None else ""
-    print(f"{changed} change(s){suffix}")
+    if not changed:
+        print("\nThe order is already right.")
+    elif dry_run or from_file is not None:
+        print("\nThe order would change. Nothing was changed.")
+    else:
+        print("\nThe proxy now uses the accounts in this order.")
     return results
 
 
-def proxy_status(port: int | None = None, as_json: bool = False) -> dict:
+def proxy_status(port: int | None = None) -> dict:
     """Inspect local proxy installation, unit state, and readiness."""
     home = Path.home()
     port = configured_port(home) if port is None else port
@@ -982,7 +986,7 @@ def proxy_status(port: int | None = None, as_json: bool = False) -> dict:
             check=False,
         )
         active = (proc.stdout or proc.stderr or "").strip() or ("active" if proc.returncode == 0 else "inactive")
-    info = {
+    return {
         "installed": binary.is_file(),
         "version": current_proxy_version(binary),
         "config_present": config_file.is_file(),
@@ -991,14 +995,19 @@ def proxy_status(port: int | None = None, as_json: bool = False) -> dict:
         "port": port,
         "ready": ready(port),
     }
-    if as_json:
-        print(json.dumps(info, indent=2))
+
+
+def show_status(info: dict) -> None:
+    port = info["port"]
+    if not info["installed"]:
+        row = "FAIL", "not installed. Run: devbox setup --only runtime.proxy --apply"
+    elif info["service_state"] != "active":
+        row = "FAIL", f"the service is {info['service_state']}. Run: systemctl --user restart cli-proxy-api"
+    elif not info["ready"]:
+        row = "FAIL", f"runs on port {port}, but offers no models. Run: journalctl --user -u cli-proxy-api -n 50"
     else:
-        print(
-            f"installed={info['installed']} version={info['version'] or 'unknown'} "
-            f"service={info['service_state']} ready={info['ready']} port={port}"
-        )
-    return info
+        row = "ok", f"version {info['version'] or 'unknown'} answers on port {port}"
+    show_row(row[0], "proxy", row[1])
 
 
 def run_cli(argv: list[str] | None = None) -> int:
@@ -1007,36 +1016,40 @@ def run_cli(argv: list[str] | None = None) -> int:
     if args_list and args_list[0] == "agy":
         return run_agy(args_list[1:])
 
-    parser = argparse.ArgumentParser(prog="devbox proxy", description="Manage CLIProxyAPI and gateway launchers.")
+    parser = argparse.ArgumentParser(prog="devbox proxy", description="Look after the model proxy, CLIProxyAPI.")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_status = sub.add_parser("status", help="Show local proxy status and readiness")
+    p_status = sub.add_parser("status", help="show whether it works")
     p_status.add_argument("--port", type=int, default=None)
     p_status.add_argument("--json", action="store_true")
 
-    p_ready = sub.add_parser("ready", help="Wait for authenticated local proxy readiness")
+    p_ready = sub.add_parser("ready", help="exit with 0 once it works, for scripts")
     p_ready.add_argument("--port", type=int, default=None)
     p_ready.add_argument("--wait", type=int, default=0)
 
-    p_update = sub.add_parser("update", help="Idle-safe CLIProxyAPI self-updater")
+    p_update = sub.add_parser("update", help="update it once no agent uses it; --check only looks")
     p_update.add_argument("--now", action="store_true")
     p_update.add_argument("--check", action="store_true")
     p_update.add_argument("--min-claude-ua", default=DEFAULT_MIN_CLAUDE_UA)
     p_update.add_argument("--smoke-model", default=DEFAULT_SMOKE_MODEL)
     p_update.add_argument("--port", type=int, default=None)
 
-    p_rank = sub.add_parser("rank", help="Rank Claude OAuth accounts by soonest 7d reset")
+    p_rank = sub.add_parser("rank", help="use the Claude account first whose quota resets first")
     p_rank.add_argument("--base", default=None)
     p_rank.add_argument("--secret-file", default=None)
     p_rank.add_argument("--auth-dir", default=None)
     p_rank.add_argument("--from-file", default=None)
     p_rank.add_argument("--dry-run", action="store_true")
 
-    sub.add_parser("agy", help="Run agy through the local proxy gateway")
+    sub.add_parser("agy", help="run agy through the proxy")
 
     ns = parser.parse_args(args_list)
     if ns.command == "status":
-        proxy_status(port=ns.port, as_json=ns.json)
+        info = proxy_status(port=ns.port)
+        if ns.json:
+            print(json.dumps(info, indent=2))
+        else:
+            show_status(info)
         return 0
     if ns.command == "ready":
         return 0 if proxy_ready(port=ns.port, wait=ns.wait) else 1
@@ -1059,7 +1072,7 @@ def run_cli(argv: list[str] | None = None) -> int:
             )
             return 0
         except (OSError, ValueError, urllib.error.URLError) as exc:
-            print(f"management API error: {exc}", file=sys.stderr)
+            print(f"devbox proxy: the accounts could not be read: {exc}", file=sys.stderr)
             return 1
     return 1
 

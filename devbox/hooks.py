@@ -138,7 +138,7 @@ def _has_registered_hook(entries: list, command: str) -> bool:
 def configure_hooks(cfg: dict) -> None:
     """Install agentic-flow.py and register Claude hooks when hooks.claude_flow is enabled."""
     if not (cfg.get("hooks") or {}).get("claude_flow"):
-        print("hooks: claude_flow disabled (set hooks.claude_flow=true to enable)")
+        print("The Claude hooks are off. Turn them on with --set hooks.claude_flow=true")
         return
     home = Path.home()
     src = ROOT / "assets/hooks/agentic-flow.py"
@@ -183,7 +183,7 @@ def configure_hooks(cfg: dict) -> None:
 def verify_hooks(cfg: dict) -> None:
     """Verify agentic-flow hook installation and settings registration when enabled."""
     if not (cfg.get("hooks") or {}).get("claude_flow"):
-        print("hooks: claude_flow disabled")
+        print("The Claude hooks are off.")
         return
     home = Path.home()
     hook_script, settings_path, command = _hook_paths(home)
@@ -202,7 +202,7 @@ def verify_hooks(cfg: dict) -> None:
         entries = hooks_section.get(event_name)
         if not isinstance(entries, list) or not _has_registered_hook(entries, command):
             raise RuntimeError(f"Missing {event_name} hook registration for {hook_script}")
-    print("hooks: claude_flow installed and registered")
+    print("The Claude hooks are installed and on.")
 
 
 def _run_alert_cli(argv: list[str]) -> int:

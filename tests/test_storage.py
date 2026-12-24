@@ -373,8 +373,8 @@ class StorageProvisioningTests(unittest.TestCase):
             ):
                 result = m.check(cfg)
 
-            assert any("T3 worktrees footprint" in w for w in result["warnings"])
-            assert any("T3 backup footprint" in w for w in result["warnings"])
+            assert any("T3 worktrees use" in w for w in result["warnings"])
+            assert any("T3 backups use" in w for w in result["warnings"])
             assert wt_file.exists()
             assert bak.exists()
 

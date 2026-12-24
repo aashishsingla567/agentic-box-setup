@@ -104,7 +104,8 @@ esac""",
         environment = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", "USER": "dev"}
         result = subprocess.run([PROGRAM], env=environment, capture_output=True, text=True, timeout=30, check=False)
         self.output = result.stdout + result.stderr
-        rows = [line.split(maxsplit=2) for line in result.stdout.partition("\n\n")[0].splitlines()]
+        report = result.stdout.partition("\n\n")[0].replace("\n                 Run: ", ". Run: ")
+        rows = [line.split(maxsplit=2) for line in report.splitlines()]
         return result.returncode, {name: (level, detail) for level, name, detail in rows}
 
 
@@ -136,6 +137,7 @@ def test_t3_that_does_not_answer_fails_and_names_the_fix(machine: Machine) -> No
     code, rows = machine.check()
     assert (code, rows["t3"][0]) == (1, "FAIL")
     assert "systemctl --user restart t3code" in rows["t3"][1]
+    assert "\n                 Run: systemctl --user restart t3code\n" in machine.output
 
 
 def test_a_proxy_without_models_fails(machine: Machine) -> None:
@@ -262,3 +264,14 @@ def test_unreadable_answers_fail_their_checks_and_do_not_stop_the_others(machine
     assert code == 1
     assert failed == {"t3", "proxy", "accounts", "tailscale", "services", "boot", "disk", "memory"}
     assert len(rows) == 13
+
+
+def test_a_reader_that_stops_early_causes_no_error(machine: Machine) -> None:
+    environment = {"HOME": str(machine.home), "PATH": f"{machine.bin}:/usr/bin:/bin"}
+    reader, writer = os.pipe()
+    os.close(reader)
+    with os.fdopen(writer, "w") as closed:
+        result = subprocess.run(
+            [PROGRAM], env=environment, stdout=closed, stderr=subprocess.PIPE, text=True, check=False
+        )
+    assert result.stderr == ""

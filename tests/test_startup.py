@@ -379,7 +379,7 @@ class ResumeOrchestration(unittest.TestCase):
         assert result["unlocked"]
         assert result["local_ready"]
         assert result["ready"]
-        assert "READY:" in buf.getvalue()
+        assert buf.getvalue().endswith("\nREADY\n")
 
     def test_resume_recovers_safe_failed_oneshot_timers_only_when_online(self):
         ready_check = {

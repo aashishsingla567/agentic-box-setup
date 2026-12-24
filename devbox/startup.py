@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
+from typing import TextIO
 
 CONFIG_DIR = Path("/etc/agentic-startup")
 STATE_DIR = Path("/var/lib/agentic-startup")
@@ -127,7 +128,7 @@ def inspect_home(cfg, entries=None, stat=os.stat, statvfs=os.statvfs):
             return {
                 "state": "wrong-mount",
                 "verified": False,
-                "recovery": "Inspect home mount; do not start applications",
+                "recovery": "findmnt, to see what is mounted on the home folder. Do not start anything before that",
             }
         # The template's root-private parent may be inaccessible to the user.
         # Its inode is recorded by the administrator; the backing filesystem
@@ -147,7 +148,7 @@ def inspect_home(cfg, entries=None, stat=os.stat, statvfs=os.statvfs):
         return {
             "state": "unavailable",
             "verified": False,
-            "recovery": "Inspect home/backing mount and startup configuration",
+            "recovery": "findmnt, and check /etc/agentic-startup",
         }
 
 
@@ -176,13 +177,13 @@ def inspect_mounted_home(cfg, entries=None, stat=os.stat):
             "state": "unlocked" if valid else "wrong-mount",
             "verified": valid,
             "mount_id": entry["id"] if entry and valid else None,
-            "recovery": None if valid else "Restore the enrolled filesystem before starting the workspace",
+            "recovery": None if valid else "mount the right disk on the home folder",
         }
     except OSError:
         return {
             "state": "unavailable",
             "verified": False,
-            "recovery": "Unlock/mount the enrolled filesystem through the OS; agentic-startup start",
+            "recovery": "unlock or mount the home disk, then agentic-startup start",
         }
 
 
@@ -263,6 +264,32 @@ def prepare_locked(cfg):
         raise RuntimeError("Cannot make locked-home guard read-only")
     if not inspect_home(cfg).get("protected"):
         raise RuntimeError("Locked-home guard verification failed")
+
+
+# Every report uses these. They live here because this file also runs alone, as root.
+COLORS = {"ok": 32, "warn": 33, "FAIL": 31}
+
+
+def show_row(level: str, name: str, detail: str, file: TextIO | None = None) -> None:
+    """Print one line of a report. A command to run gets its own line, where it is easy to copy."""
+    screen = file or sys.stdout
+    word = f"{level:<5}"
+    if screen.isatty() and "NO_COLOR" not in os.environ:
+        word = f"\033[{COLORS[level]}m{word}\033[0m"
+    detail = detail.replace(". Run: ", "\n" + " " * 17 + "Run: ")
+    print(f"{word} {name:<10} {detail}", file=screen, flush=True)
+
+
+def show_report(rows: list[tuple[str, str, str]]) -> None:
+    """Print the rows, and then whether the machine is ready."""
+    for row in rows:
+        show_row(*row)
+    levels = [level for level, _, _ in rows]
+    failed, warned = levels.count("FAIL"), levels.count("warn")
+    if failed:
+        print(f"\nNOT READY: {failed} failed, {warned} to look at")
+    else:
+        print(f"\nREADY, {warned} to look at" if warned else "\nREADY")
 
 
 def loopback_opener() -> urllib.request.OpenerDirector:
@@ -421,7 +448,9 @@ def checks(cfg):
         else "degraded"
     )
     if not local:
-        result["recovery"].append("agentic-startup start; inspect systemctl --user status cli-proxy-api t3code")
+        result["recovery"].append(
+            "agentic-startup start. If that does not help: systemctl --user status cli-proxy-api t3code"
+        )
         try:
             states = userctl(cfg, "show", *REQUIRED, "-p", "ActiveState", "--value").stdout.splitlines()
             if any(s == "activating" for s in states):
@@ -430,10 +459,10 @@ def checks(cfg):
             pass
     if tailnet.get("expiry_warning"):
         result["recovery"].append(
-            "Check tailscale status and supported browser/OIDC renewal; expired auth may require LAN or physical access"
+            "systemctl --user start tailnet-renew. Once the key expires, you need to be at the machine or on its LAN"
         )
     if not remote:
-        result["recovery"].append("Inspect T3 Connect status; external authenticated UI remains unverified")
+        result["recovery"].append("t3 status, to see why T3 Connect is not connected")
     return result
 
 
@@ -492,25 +521,45 @@ def t3_status_summary(cfg):
         return {"present": True, "ok": False, "summary": "unavailable"}
 
 
+# What each state of a part means. Any other state is a failure and is shown as it is.
+WORKING = {
+    "unlocked": "unlocked",
+    "reachable": "online",
+    "ready": "ready",
+    "online": "online",
+    "edge-connected": "T3 Connect is connected. Signing in from outside is not tested",
+}
+VERDICTS = {"ready": "READY", "starting": "STARTING. Look again in a minute", "locked": "LOCKED"}
+
+
+def show_startup(result):
+    """Print what is up, and what to do next."""
+    for name in ("home", "network", "proxy", "t3", "tailnet", "remote"):
+        part = result.get(name, {"state": "not-checked"})
+        state = part["state"]
+        level = "ok" if state in WORKING else "warn" if state == "not-checked" else "FAIL"
+        detail = WORKING.get(state) or state.replace("-", " ").replace("unverified", "could not be checked")
+        if state == "online" and part.get("hours_remaining") is not None:
+            level = "warn" if part.get("expiry_warning") else level
+            detail += f", key valid for {part['hours_remaining']:.0f} h"
+        if state == "online" and part.get("health_warning"):
+            level, detail = "warn", detail + ", but Tailscale reports a problem. Run: tailscale status"
+        show_row(level, "tailscale" if name == "tailnet" else name, detail)
+    for unit in result.get("failed_units", []):
+        again = unit in result.get("recovered_units", [])
+        show_row(
+            "ok" if again else "FAIL", "services", unit + (" had failed and was started again" if again else " failed")
+        )
+    print("\n" + VERDICTS.get(result["state"], "NOT READY"))
+    for step in result.get("recovery", []):
+        print("Next: " + step)
+
+
 def _emit_resume(result, as_json):
     if as_json:
         print(json.dumps(result, indent=2))
-        return
-    print(f"{result['state'].upper()}: local services + tunnel-edge checks; external authenticated UI unverified")
-    if result.get("unlocked"):
-        print("home: unlocked")
-    for name in ("home", "network", "proxy", "t3", "tailnet", "remote"):
-        print(f"{name}: {result.get(name, {}).get('state', 'not-checked')}")
-    t3_info = result.get("t3_status", {})
-    if t3_info.get("present"):
-        print(f"t3 status: {t3_info.get('summary', 'unknown')}")
-    if result.get("recovered_units"):
-        print("recovered: " + ", ".join(result["recovered_units"]))
-    remaining_failed = [u for u in result.get("failed_units", []) if u not in result.get("recovered_units", [])]
-    if remaining_failed:
-        print("failed units: " + ", ".join(remaining_failed))
-    for item in result.get("recovery", []):
-        print("Recovery: " + item)
+    else:
+        show_startup(result)
 
 
 def resume(cfg, wait_seconds=45, recover_timers=True, as_json=False):
@@ -519,22 +568,22 @@ def resume(cfg, wait_seconds=45, recover_timers=True, as_json=False):
     unlocked_now = False
     if not home["verified"]:
         failure_reason = None
-        failure_recovery = home.get("recovery") or "Inspect home mount and unlock before running devbox up."
+        failure_recovery = home.get("recovery") or "unlock the home folder, then devbox up"
         if cfg.get("home_policy", "ecryptfs") == "mounted":
             failure_reason = home.get("state", "unavailable")
-            failure_recovery = "Restore/unlock the enrolled filesystem through the OS, then run devbox up."
+            failure_recovery = "unlock or mount the home disk, then devbox up"
         elif os.geteuid() == 0:
             failure_reason = "root-cannot-unlock"
-            failure_recovery = "Unlock must run as the configured user, without sudo"
+            failure_recovery = "run this again as your own user, without sudo"
         elif not sys.stdin.isatty():
             failure_reason = "tty-required"
-            failure_recovery = "Unlock requires an interactive terminal; passwords are never accepted as arguments"
+            failure_recovery = "run devbox up in a terminal, because it asks for your password"
         else:
             unlock_proc = subprocess.run(["/usr/bin/ecryptfs-mount-private"], cwd="/", check=False)
             home = inspect_home(cfg)
             if unlock_proc.returncode != 0 or not home["verified"]:
                 failure_reason = "unlock-failed"
-                failure_recovery = "Home unlock failed; applications were not started."
+                failure_recovery = "check the password, then devbox up. Nothing was started"
             else:
                 unlocked_now = True
         if failure_reason is not None:
@@ -586,7 +635,7 @@ def resume(cfg, wait_seconds=45, recover_timers=True, as_json=False):
 
     recovery = list(status.get("recovery", []))
     if remaining_failed:
-        recovery.append("Inspect failed user units: " + ", ".join(remaining_failed))
+        recovery.append("systemctl --user status " + " ".join(remaining_failed))
 
     result = {
         "timestamp": status.get("timestamp", dt.datetime.now(dt.timezone.utc).isoformat()),
@@ -720,7 +769,11 @@ def set_stop():
 
 
 def run_cli(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="devbox startup",
+        description="Start the proxy and T3 after a reboot, once the home folder is there. "
+        "`agentic-startup` is the same command, and also works while the home folder is locked.",
+    )
     parser.add_argument(
         "command",
         choices=["status", "start", "unlock", "up", "check-home", "guard", "monitor", "uninstall"],
@@ -771,20 +824,25 @@ def run_cli(argv=None):
         if not inspect_home(cfg)["verified"]:
             if cfg.get("home_policy") == "mounted":
                 print(
-                    "Restore/unlock the enrolled filesystem through the OS, then run agentic-startup start.",
+                    "Unlock or mount the home disk, then run: agentic-startup start",
                     file=sys.stderr,
                 )
                 return 2
             if not sys.stdin.isatty():
-                parser.error("Unlock requires an interactive terminal; passwords are never accepted as arguments")
+                parser.error("Run this in a terminal, because it asks for your password")
             # No capture: the distro helper owns private terminal password input.
             result = subprocess.run(["/usr/bin/ecryptfs-mount-private"], cwd="/", check=False)
             if result.returncode:
-                print("Home unlock failed; applications were not started.", file=sys.stderr)
+                print("The home folder is still locked, so nothing was started.", file=sys.stderr)
                 return 2
     if args.command in ("start", "unlock"):
         result = reconcile(cfg)
-        print(json.dumps(result) if args.json else ("Startup " + result["reason"]))
+        if args.json:
+            print(json.dumps(result))
+        elif result["started"]:
+            print("Starting the proxy and T3.\nRun: devbox startup status")
+        else:
+            print("Nothing was started: " + result["reason"].replace("-", " ") + ".")
         return 0 if result["started"] else 2
     if os.geteuid() == 0:
         result = user_command(
@@ -798,14 +856,7 @@ def run_cli(argv=None):
     if args.json:
         print(json.dumps(state, indent=2))
     else:
-        print(state["state"].upper() + ": local services + tunnel-edge checks; external authenticated UI unverified")
-        for name in ("home", "network", "proxy", "t3", "tailnet", "remote"):
-            print(f"{name}: {state.get(name, {}).get('state', 'not-checked')}")
-        tailnet = state["tailnet"]
-        if tailnet.get("expires_at"):
-            print(f"tailnet expiry: {tailnet['expires_at']} ({tailnet.get('hours_remaining')} hours)")
-        for item in state["recovery"]:
-            print("Recovery: " + item)
+        show_startup(state)
     return 0 if state["state"] == "ready" else 1
 
 
@@ -818,5 +869,8 @@ if __name__ == "__main__":
         sys.exit(main())
     except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
         # Never render subprocess output, response bodies, environment or exception details.
-        print("Startup operation failed; inspect configuration and bounded private logs.", file=sys.stderr)
+        print(
+            "This failed. See /etc/agentic-startup and /var/lib/agentic-startup for the settings and logs.",
+            file=sys.stderr,
+        )
         sys.exit(2)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -27,6 +28,12 @@ if __name__ == "__main__":
     prefix = SHIM_PREFIXES.get(invoked)
     argv = [*prefix, *sys.argv[1:]] if prefix else sys.argv[1:]
     try:
-        sys.exit(main(argv))
+        code = main(argv)
+        sys.stdout.flush()
+        sys.exit(code)
     except KeyboardInterrupt:
         sys.exit(130)
+    except BrokenPipeError:
+        # The reader, such as `head`, has seen enough.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        sys.exit(141)

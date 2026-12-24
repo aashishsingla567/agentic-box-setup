@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from devbox.config import ROOT, load_config, managed_write, parse_env_file, run
+from devbox.startup import show_row
 
 OIDC_FILES = (
     "seed.mjs",
@@ -73,7 +74,8 @@ def _systemd_unit_state(unit: str) -> dict[str, str]:
 
 
 def _parse_expiry_hours(key_expiry: str | None) -> float | None:
-    if not key_expiry:
+    # Tailscale writes the year 1 for a key that never expires.
+    if not key_expiry or key_expiry.startswith("0001-"):
         return None
     try:
         iso = key_expiry[:-1] + "+00:00" if key_expiry.endswith("Z") else key_expiry
@@ -97,7 +99,33 @@ def _read_tailnet_env(home: Path) -> dict[str, str]:
     return env_vars
 
 
-def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
+def describe(info: dict) -> tuple[str, str]:
+    """Return the level and the words for a report."""
+    hours = info["hours_remaining"]
+    if not info["online"]:
+        state = {"not-installed": "not installed", "NeedsLogin": "signed out"}.get(info["backend_state"], "offline")
+        return "FAIL", f"{state}. Run: tailscale status"
+    if hours is None:
+        return "ok", "online, the key does not expire"
+    if hours < 24:
+        return "warn", f"the key expires in {hours:.0f} h. Run: systemctl --user start tailnet-renew"
+    return "ok", f"online, key valid for {hours:.0f} h"
+
+
+def show_status(info: dict) -> None:
+    level, detail = describe(info)
+    show_row(level, "tailscale", detail)
+    if info["dns_name"]:
+        show_row("ok", "address", info["dns_name"].rstrip("."))
+    if info["hours_remaining"] is None:
+        return
+    if info["renew_timer"]["active"] == "active":
+        show_row("ok", "renewal", "the key is renewed automatically")
+    else:
+        show_row("warn", "renewal", "the key is not renewed automatically. Run: devbox tailnet install-renew")
+
+
+def tailnet_status() -> dict:
     """Return Tailscale backend/expiry state and tailnet-renew systemd unit status."""
     home = Path.home()
     env_cfg = _read_tailnet_env(home)
@@ -108,6 +136,7 @@ def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
     dns_name = ""
     host_name = ""
     tailscale_ips: list[str] = []
+    health: list[str] = []
     error = ""
 
     if shutil.which("tailscale"):
@@ -128,6 +157,7 @@ def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
                 host_name = self_node.get("HostName", "")
                 tailscale_ips = list(self_node.get("TailscaleIPs") or [])
                 key_expiry = self_node.get("KeyExpiry")
+                health = list(payload.get("Health") or [])
                 hours_left = _parse_expiry_hours(key_expiry)
             except ValueError as exc:
                 backend_state = "error"
@@ -145,6 +175,7 @@ def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
         "key_expiry": key_expiry,
         "hours_left": hours_left,
         "hours_remaining": hours_left,
+        "health": health,
         "account": env_cfg.get("TAILNET_ACCOUNT", ""),
         "login_server": env_cfg.get("TAILNET_LOGIN_SERVER", ""),
         "renew_service": _systemd_unit_state("tailnet-renew.service"),
@@ -153,16 +184,6 @@ def tailnet_status(as_json: bool = False, emit: bool = True) -> dict:
     if error:
         info["error"] = error
 
-    if emit:
-        if as_json:
-            print(json.dumps(info, indent=2))
-        else:
-            expiry_desc = f"{key_expiry} ({hours_left}h left)" if key_expiry else "none"
-            print(
-                f"tailnet: state={backend_state} expiry={expiry_desc} "
-                f"renew-service={info['renew_service']['active']} "
-                f"renew-timer={info['renew_timer']['active']}"
-            )
     return info
 
 
@@ -297,7 +318,11 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     ns = parser.parse_args(argv)
     if ns.command == "status":
-        tailnet_status(as_json=ns.json)
+        info = tailnet_status()
+        if ns.json:
+            print(json.dumps(info, indent=2))
+        else:
+            show_status(info)
         return 0
     if ns.command == "seed":
         return seed()

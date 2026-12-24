@@ -7,15 +7,18 @@ import datetime
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 from devbox import proxy, storage, tailnet
 from devbox import run as run_mod
+from devbox.startup import show_report, show_row
 
 DEFAULT_T3_PORT = 3773
 USER_TIMERS = (
@@ -58,6 +61,18 @@ def _configured_t3_port(home: Path | None = None) -> int:
     return DEFAULT_T3_PORT
 
 
+def _fetch(opener: urllib.request.OpenerDirector, request: urllib.request.Request, port: int, unit: str) -> bytes:
+    try:
+        with opener.open(request, timeout=3) as response:
+            return response.read()
+    except urllib.error.HTTPError as error:
+        error.close()
+        problem = f"answers with error {error.code} on port {port}"
+    except OSError:
+        problem = f"does not answer on port {port}"
+    raise RuntimeError(f"{problem}. Run: systemctl --user restart {unit}")
+
+
 def _check_proxy(port: int | None = None) -> str:
     port = _configured_proxy_port() if port is None else port
     key = proxy._proxy_api_key()
@@ -65,54 +80,50 @@ def _check_proxy(port: int | None = None) -> str:
         f"http://127.0.0.1:{port}/v1/models",
         headers={"Authorization": "Bearer " + key},
     )
-    opener = proxy.loopback_opener()
-    with opener.open(req, timeout=3) as response:
-        payload = json.load(response)
-        models = payload.get("data", []) if isinstance(payload, dict) else []
+    payload = json.loads(_fetch(proxy.loopback_opener(), req, port, "cli-proxy-api"))
+    models = payload.get("data", []) if isinstance(payload, dict) else []
     if not isinstance(models, list) or not models:
-        raise RuntimeError("no models advertised")
-    return f"authenticated proxy ready ({len(models)} models)"
+        raise RuntimeError("offers no models. Run: systemctl --user restart cli-proxy-api")
+    return f"ready, {len(models)} models"
+
+
+def _answer(*args: str) -> str:
+    """Return what a command prints, even if it reports a problem with its exit code."""
+    return subprocess.run(args, capture_output=True, text=True, timeout=5, check=False).stdout.strip()
 
 
 def _check_units() -> str:
     for unit in ("cli-proxy-api", "t3code"):
-        if _cmd("systemctl", "--user", "is-enabled", unit) != "enabled":
-            raise RuntimeError(f"{unit} not enabled")
-        _cmd("systemctl", "--user", "is-active", unit)
-    if _cmd("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value") != "yes":
-        raise RuntimeError("user lingering disabled")
-    return "proxy + T3 enabled/active; user lingering enabled"
+        if _answer("systemctl", "--user", "is-enabled", unit) != "enabled":
+            raise RuntimeError(f"{unit} does not start by itself. Run: systemctl --user enable --now {unit}")
+        if _answer("systemctl", "--user", "is-active", unit) != "active":
+            raise RuntimeError(f"{unit} is not running. Run: systemctl --user restart {unit}")
+    if _answer("loginctl", "show-user", str(os.getuid()), "-p", "Linger", "--value") != "yes":
+        raise RuntimeError("nothing starts until you sign in. Run: loginctl enable-linger")
+    return "the proxy and T3 run, and start by themselves"
 
 
 def _check_t3(port: int = DEFAULT_T3_PORT) -> str:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with opener.open(f"http://127.0.0.1:{port}/", timeout=3) as response:
-        if response.status != 200:
-            raise RuntimeError("UI unavailable")
-    return f"T3 UI HTTP 200 (:{port})"
+    _fetch(opener, urllib.request.Request(f"http://127.0.0.1:{port}/"), port, "t3code")
+    return f"answers on port {port}"
 
 
 def _check_tailnet() -> tuple[str, str | None]:
-    _cmd("systemctl", "is-enabled", "tailscaled")
-    data = json.loads(_cmd("tailscale", "status", "--json", "--peers=false"))
-    if data.get("BackendState") != "Running" or not data.get("Self", {}).get("Online"):
-        raise RuntimeError("Tailscale is offline")
-    if data.get("Health"):
-        raise RuntimeError("Tailscale reports health warnings; run tailscale status")
-    warning = None
-    expiry = data.get("Self", {}).get("KeyExpiry")
-    if expiry and not expiry.startswith("0001-"):
-        remaining = datetime.datetime.fromisoformat(expiry.replace("Z", "+00:00")) - datetime.datetime.now(
-            datetime.timezone.utc
-        )
-        if remaining.total_seconds() < 7 * 86400:
-            warning = f"node key expires {expiry}; renew or check tailnet-renew.service"
-    return "Tailscale online", warning
+    if _answer("systemctl", "is-enabled", "tailscaled") != "enabled":
+        raise RuntimeError("does not start by itself. Run: sudo systemctl enable --now tailscaled")
+    info = tailnet.tailnet_status()
+    level, detail = tailnet.describe(info)
+    if level == "FAIL":
+        raise RuntimeError(detail)
+    if info["health"]:
+        raise RuntimeError("Tailscale reports a problem. Run: tailscale status")
+    return ("online", detail) if level == "warn" else (detail, None)
 
 
 def _check_power() -> str:
     if not run_mod.SLEEPLESS_CONF_DEST.exists():
-        return "system power defaults (sleepless off)"
+        return "uses the normal sleep settings"
     text = _cmd("systemd-analyze", "cat-config", "systemd/logind.conf")
     values: dict[str, str] = {}
     for line in text.splitlines():
@@ -122,17 +133,19 @@ def _check_power() -> str:
             values[k.strip()] = v.strip()
     for key in ("HandleLidSwitch", "HandleLidSwitchExternalPower", "HandleLidSwitchDocked", "IdleAction"):
         if values.get(key) != "ignore":
-            raise RuntimeError(f"{key} is not ignore")
+            raise RuntimeError(f"may sleep, because {key} is not `ignore`. Run: devbox awake --on")
     if os.environ.get("XDG_CURRENT_DESKTOP") or shutil.which("cinnamon"):
         for key in run_mod.GSETTINGS_KEYS:
             if (
                 key[0] == "org.cinnamon.settings-daemon.plugins.power"
                 and _cmd("/usr/bin/gsettings", "get", key[0], key[1]) != "'nothing'"
             ):
-                raise RuntimeError(f"Cinnamon {key[1]} is not nothing")
-    return "logind lid/idle sleep disabled"
+                raise RuntimeError(f"may sleep, because the desktop's {key[1]} is set. Run: devbox awake --on")
+    return "stays awake, also with the lid closed"
 
 
+# `devbox doctor --fix` may start these again, because running them twice does no harm.
+RECOVERABLE = {"tailnet-renew.service", "agentic-health.service", "cpa-soonest-reset.service"}
 MANAGED_USER_SERVICES = {
     "cli-proxy-api.service",
     "cli-proxy-api-update.service",
@@ -196,7 +209,10 @@ def _t3_status_text() -> str | None:
     t3_bin = shutil.which("t3")
     if not t3_bin:
         return None
-    p = subprocess.run([t3_bin, "status"], capture_output=True, text=True, timeout=8, check=False)
+    try:
+        p = subprocess.run([t3_bin, "status"], capture_output=True, text=True, timeout=8, check=False)
+    except subprocess.TimeoutExpired:
+        return None
     return (p.stdout or "").strip() or None
 
 
@@ -208,6 +224,14 @@ def _zswap_enabled() -> bool | None:
         return p.read_text().strip().upper() == "Y"
     except OSError:
         return None
+
+
+def _reason(error: Exception) -> str:
+    if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired)):
+        return f"could not be checked. Run: {shlex.join(error.cmd)}"
+    if isinstance(error, FileNotFoundError):
+        return f"could not be checked, because {error.filename} is missing"
+    return str(error)
 
 
 def collect_status(proxy_port: int | None = None, t3_port: int | None = None) -> dict:
@@ -224,28 +248,25 @@ def collect_status(proxy_port: int | None = None, t3_port: int | None = None) ->
         try:
             checks[name] = {"state": "ok", "detail": fn()}
         except Exception as exc:
-            checks[name] = {"state": "fail", "detail": str(exc)}
+            checks[name] = {"state": "fail", "detail": _reason(exc)}
 
     try:
-        tailnet_info = tailnet.tailnet_status(as_json=True, emit=False)
-        warn = None
-        hours = tailnet_info.get("hours_remaining")
-        if hours is not None and hours < 24:
-            warn = f"key expires in {hours:.1f}h"
+        tailnet_info = tailnet.tailnet_status()
+        level, detail = tailnet.describe(tailnet_info)
         checks["tailnet"] = {
-            "state": "ok" if tailnet_info.get("online") else "fail",
-            "detail": f"{tailnet_info.get('backend_state')} (expiry {tailnet_info.get('key_expiry') or 'none'})",
-            "warning": warn,
+            "state": "fail" if level == "FAIL" else "ok",
+            "detail": detail,
+            "warning": detail if level == "warn" else None,
             "data": tailnet_info,
         }
     except Exception as exc:
-        checks["tailnet"] = {"state": "fail", "detail": str(exc)}
+        checks["tailnet"] = {"state": "fail", "detail": _reason(exc)}
 
     try:
         storage_report = storage.check(storage.config())
     except Exception as exc:
         storage_report = {
-            "warnings": [f"storage config/check error: {exc}"],
+            "warnings": [f"disk use could not be checked: {_reason(exc)}"],
             "resources": {},
             "filesystems": [],
             "timeshift": {},
@@ -255,7 +276,6 @@ def collect_status(proxy_port: int | None = None, t3_port: int | None = None) ->
     return {
         "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "checks": checks,
-        "t3_status": _t3_status_text(),
         "zswap_enabled": _zswap_enabled(),
         "failed_user_units": failed_units,
         "timers": _timer_states(),
@@ -275,9 +295,11 @@ def collect_status(proxy_port: int | None = None, t3_port: int | None = None) ->
 
 
 def health_cli(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="devbox health", description="Read-only readiness gate and health checks.")
-    parser.add_argument("--proxy-ready", action="store_true")
-    parser.add_argument("--wait", type=float, default=0)
+    parser = argparse.ArgumentParser(
+        prog="devbox health", description="Check the proxy, T3 and Tailscale. Services wait for this at startup."
+    )
+    parser.add_argument("--proxy-ready", action="store_true", help="check only the proxy")
+    parser.add_argument("--wait", type=float, default=0, metavar="SECONDS", help="keep trying for this long")
     parser.add_argument("--proxy-port", type=int, default=None)
     parser.add_argument("--t3-port", type=int, default=None)
     parser.add_argument("--json", action="store_true")
@@ -311,12 +333,10 @@ def health_cli(argv: list[str] | None = None) -> int:
                     detail, warn = out, None
                 results[name] = {"state": "ok", "detail": detail, "warning": warn}
                 if not args.json:
-                    if warn:
-                        print(f"WARN {name}: {warn}", flush=True)
-                    print(f"OK {name}: {detail}", flush=True)
+                    show_row("warn" if warn else "ok", name, warn or detail)
             except Exception as exc:
-                failed.append((name, fn, str(exc)))
-                results[name] = {"state": "fail", "detail": str(exc)}
+                failed.append((name, fn, _reason(exc)))
+                results[name] = {"state": "fail", "detail": _reason(exc)}
         if not failed:
             if args.json:
                 print(json.dumps({"state": "ready", "checks": results}, indent=2))
@@ -326,16 +346,37 @@ def health_cli(argv: list[str] | None = None) -> int:
                 print(json.dumps({"state": "degraded", "checks": results}, indent=2))
             else:
                 for name, _, err in failed:
-                    print(f"FAIL {name}: {err}", file=sys.stderr)
+                    show_row("FAIL", name, err, file=sys.stderr)
             return 1
         pending = [(n, f) for n, f, _ in failed]
         time.sleep(min(2.0, max(0.0, deadline - time.monotonic())))
     return 0
 
 
+def _problems(summary: dict) -> list[tuple[str, str, str]]:
+    """List what is not part of a check: failed services, and what the machine is short of."""
+    rows = []
+    for unit in summary["failed_user_units"]:
+        fix = "devbox doctor --fix" if unit in RECOVERABLE else f"journalctl --user -u {unit} -n 50"
+        rows.append(("FAIL", "services", f"{unit} failed. Run: {fix}"))
+    rows += [("warn", "machine", warning) for warning in summary["storage"]["warnings"]]
+    if summary["zswap_enabled"] is False:
+        rows.append(("warn", "machine", "zswap is off, so running out of memory is slower"))
+    return rows
+
+
+def _check_row(name: str, check: dict) -> tuple[str, str, str]:
+    name = "tailscale" if name == "tailnet" else name
+    if check["state"] != "ok":
+        return "FAIL", name, check["detail"]
+    if check.get("warning"):
+        return "warn", name, check["warning"]
+    return "ok", name, check["detail"]
+
+
 def status_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="devbox status", description="Unified devbox readiness, storage, and timer status."
+        prog="devbox status", description="Show whether everything runs, and how to fix what does not."
     )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--proxy-port", type=int, default=None)
@@ -344,75 +385,53 @@ def status_cli(argv: list[str] | None = None) -> int:
 
     summary = collect_status(proxy_port=args.proxy_port, t3_port=args.t3_port)
     if args.json:
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(summary | {"t3_status": _t3_status_text()}, indent=2))
         return 0 if summary["overall"] == "ready" else 1
 
-    print(f"devbox status: {summary['overall'].upper()}")
-    for name, info in summary["checks"].items():
-        tag = "OK" if info["state"] == "ok" else "FAIL"
-        print(f"  {tag:<4} {name:<10} {info['detail']}")
-        if info.get("warning"):
-            print(f"       WARN: {info['warning']}")
-    if summary["failed_user_units"]:
-        print("  FAIL failed-units: " + ", ".join(summary["failed_user_units"]))
-    if summary["storage"]["warnings"]:
-        print("  WARN storage: " + "; ".join(summary["storage"]["warnings"]))
-    if summary["t3_status"]:
-        print("--- t3 status ---")
-        print(summary["t3_status"])
+    rows = [_check_row(name, check) for name, check in summary["checks"].items()]
+    rows += storage.space_row(summary["storage"]["filesystems"])
+    show_report(rows + _problems(summary))
     return 0 if summary["overall"] == "ready" else 1
 
 
 def doctor_cli(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="devbox doctor", description="Diagnose devbox issues and apply safe idempotent fixes."
+        prog="devbox doctor", description="Show only what is wrong, and fix what is safe to fix."
     )
-    parser.add_argument("--fix", action="store_true", help="apply safe idempotent recoveries (never deletes user data)")
-    parser.add_argument("--t3", action="store_true", help="also delegate T3 repair to `t3 doctor` when --fix is set")
+    parser.add_argument(
+        "--fix", action="store_true", help="start failed services again where that is safe; deletes nothing"
+    )
+    parser.add_argument("--t3", action="store_true", help="with --fix, also run `t3 doctor`")
     parser.add_argument("--proxy-port", type=int, default=None)
     parser.add_argument("--t3-port", type=int, default=None)
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
     summary = collect_status(proxy_port=args.proxy_port, t3_port=args.t3_port)
-    findings: list[dict[str, str]] = []
+    rows = [row for row in (_check_row(name, check) for name, check in summary["checks"].items()) if row[0] != "ok"]
+    rows += _problems(summary)
     actions: list[str] = []
-
-    for name, info in summary["checks"].items():
-        if info["state"] != "ok":
-            findings.append({"area": name, "severity": "error", "message": info["detail"]})
-        elif info.get("warning"):
-            findings.append({"area": name, "severity": "warn", "message": info["warning"]})
-
-    for unit in summary["failed_user_units"]:
-        findings.append({"area": "systemd", "severity": "error", "message": f"failed user unit: {unit}"})
-
-    for warn in summary["storage"]["warnings"]:
-        findings.append({"area": "storage", "severity": "warn", "message": warn})
-
-    if summary["zswap_enabled"] is False:
-        findings.append({"area": "memory", "severity": "warn", "message": "zswap is disabled"})
 
     if args.fix:
         subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
-        actions.append("systemctl --user daemon-reload")
-        safe_recover = {"tailnet-renew.service", "agentic-health.service", "cpa-soonest-reset.service"}
+        actions.append("reloaded the service files")
         for unit in summary["failed_user_units"]:
-            if unit in safe_recover:
+            if unit in RECOVERABLE:
                 subprocess.run(["systemctl", "--user", "reset-failed", unit], check=False)
                 subprocess.run(["systemctl", "--user", "start", "--no-block", unit], check=False)
-                actions.append(f"restarted failed unit {unit}")
+                actions.append(f"started {unit} again")
         if args.t3 and shutil.which("t3"):
             subprocess.run(["t3", "doctor"], check=False)
             actions.append("ran `t3 doctor`")
 
-    payload = {"overall": summary["overall"], "findings": findings, "actions": actions}
     if args.json:
-        print(json.dumps(payload, indent=2))
+        severity = {"FAIL": "error", "warn": "warn"}
+        findings = [{"area": area, "severity": severity[level], "message": message} for level, area, message in rows]
+        print(json.dumps({"overall": summary["overall"], "findings": findings, "actions": actions}, indent=2))
+    elif rows:
+        show_report(rows)
     else:
-        print(f"devbox doctor: {len(findings)} finding(s), {len(actions)} action(s)")
-        for item in findings:
-            print(f"  [{item['severity'].upper()}] {item['area']}: {item['message']}")
-        for act in actions:
-            print(f"  [FIX] {act}")
-    return 0 if not any(f["severity"] == "error" for f in findings) else 1
+        print("Nothing is wrong.")
+    if actions and not args.json:
+        print("\nDone: " + ", ".join(actions))
+    return 1 if any(level == "FAIL" for level, _, _ in rows) else 0

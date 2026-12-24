@@ -12,6 +12,8 @@ unsafe extern "C" {
     fn popen(command: *const c_char, mode: *const c_char) -> *mut c_void;
     fn fileno(stream: *mut c_void) -> c_int;
     fn pclose(stream: *mut c_void) -> c_int;
+    fn isatty(descriptor: c_int) -> c_int;
+    fn signal(number: c_int, action: usize) -> usize;
 }
 
 pub struct Output {
@@ -32,6 +34,17 @@ pub fn run(command: &str) -> Output {
     let bytes = read_all(unsafe { fileno(stream) } as u32);
     let status = unsafe { pclose(stream) };
     Output { succeeded: status == 0, text: String::from_utf8_lossy(&bytes).to_string() }
+}
+
+/// Ends the program quietly once the reader, such as `head`, has seen enough.
+pub fn end_with_reader() {
+    let (broken_pipe, default_action) = (13, 0);
+    unsafe { signal(broken_pipe, default_action) };
+}
+
+/// Whether a person sees the output, and not a file or another program.
+pub fn is_terminal() -> bool {
+    unsafe { isatty(1) == 1 }
 }
 
 fn read_all(descriptor: u32) -> Vec<u8> {

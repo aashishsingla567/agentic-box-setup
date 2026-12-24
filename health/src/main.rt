@@ -18,11 +18,13 @@ fn main() -> u8 {
         return 0;
     }
 
+    shell::end_with_reader();
     let mut running = Vec::new();
     for check in checks::all() {
         running.push((check.name, thread::spawn(move || run(&check))));
     }
 
+    let color = shell::is_terminal() && std::env::var("NO_COLOR").is_err();
     let (mut failed, mut warned) = (0u32, 0u32);
     for (name, report) in running {
         let Ok(Report { level, detail }) = report.join();
@@ -37,7 +39,11 @@ fn main() -> u8 {
                 "FAIL"
             }
         };
-        println!("{word:<5} {name:<10} {detail}");
+        let (what, command) = detail.split_once(". Run: ").unwrap_or((&detail, ""));
+        println!("{} {name:<10} {what}", if color { paint(word) } else { format!("{word:<5}") });
+        if !command.is_empty() {
+            println!("                 Run: {command}");
+        }
     }
 
     if failed > 0 {
@@ -50,6 +56,15 @@ fn main() -> u8 {
         println!("\nREADY");
     }
     0
+}
+
+fn paint(word: &str) -> String {
+    let color = match word {
+        "ok" => 32,
+        "warn" => 33,
+        _ => 31,
+    };
+    format!("\x1b[{color}m{word:<5}\x1b[0m")
 }
 
 fn run(check: &Check) -> Report {
