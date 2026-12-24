@@ -45,7 +45,11 @@ fi""",
         )
         stub(
             "tailscale",
-            """if [[ ${1:-} == status ]]; then printf '{"BackendState":"%s"}\\n' "$TEST_TAILNET_STATE"; else echo fixture; fi""",
+            """if [[ ${1:-} == status ]]; then
+  printf '{"BackendState":"%s"}\\n' "$TEST_TAILNET_STATE"
+else
+  echo fixture
+fi""",
         )
         for name in ("agent", "agy", "t3", "opencode", "claude"):
             stub(name, "echo fixture")
@@ -67,9 +71,9 @@ fi""",
                 result = subprocess.run(
                     ["bash", str(ROOT / f"assets/tools/{tool}.sh")], env=env, capture_output=True, text=True
                 )
-                self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn("sudo ", log.read_text())
-            self.assertNotIn(".deb", log.read_text())
+                assert result.returncode == 0, result.stderr
+            assert "sudo " not in log.read_text()
+            assert ".deb" not in log.read_text()
 
     def test_running_tailnet_identity_never_reenrolls(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -77,9 +81,9 @@ fi""",
             result = subprocess.run(
                 ["bash", str(ROOT / "assets/tools/tailscale.sh")], env=env, capture_output=True, text=True
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn("tailscale up", log.read_text())
-            self.assertNotIn("logout", log.read_text())
+            assert result.returncode == 0, result.stderr
+            assert "tailscale up" not in log.read_text()
+            assert "logout" not in log.read_text()
 
     def test_initial_join_uses_private_file_and_never_exposes_key(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -92,11 +96,11 @@ fi""",
             result = subprocess.run(
                 ["bash", str(ROOT / "assets/tools/tailscale.sh")], env=env, capture_output=True, text=True
             )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("--auth-key=file:", log.read_text())
-            self.assertNotIn(env["TAILSCALE_AUTHKEY"], log.read_text() + result.stdout + result.stderr)
+            assert result.returncode == 0, result.stderr
+            assert "--auth-key=file:" in log.read_text()
+            assert env["TAILSCALE_AUTHKEY"] not in log.read_text() + result.stdout + result.stderr
             keypath = log.read_text().split("--auth-key=file:")[1].strip().split()[0]
-            self.assertFalse(Path(keypath).exists())
+            assert not Path(keypath).exists()
 
     def test_nonlogin_state_is_preserved_for_manual_recovery(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -105,8 +109,8 @@ fi""",
             result = subprocess.run(
                 ["bash", str(ROOT / "assets/tools/tailscale.sh")], env=env, capture_output=True, text=True
             )
-            self.assertEqual(result.returncode, 1)
-            self.assertNotIn("tailscale up", log.read_text())
+            assert result.returncode == 1
+            assert "tailscale up" not in log.read_text()
 
 
 if __name__ == "__main__":

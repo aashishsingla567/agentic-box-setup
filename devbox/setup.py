@@ -17,7 +17,8 @@ import urllib.request
 from pathlib import Path
 
 from devbox import config as cfg_mod
-from devbox import hooks, panel, proxy, run as run_mod, startup_install, storage, tailnet
+from devbox import hooks, proxy, storage, tailnet
+from devbox import run as run_mod
 
 TOOLS_BIN = {
     "opencode": "opencode",
@@ -58,12 +59,7 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
     tmp = local_bin / f".devbox.new.{os.getpid()}"
     tmp.unlink(missing_ok=True)
     tmp.symlink_to(target)
-    os.replace(tmp, devbox_bin)
-
-    # Heal stale rig-panel shim symlinks from earlier revisions without touching real rig-panel scripts.
-    stale_panel = local_bin / "rig-panel"
-    if stale_panel.is_symlink() and stale_panel.resolve() in {target.resolve(), devbox_bin.resolve()}:
-        stale_panel.unlink()
+    tmp.replace(devbox_bin)
 
     if include_shims:
         managed_targets = {target.resolve(), devbox_bin.resolve()}
@@ -77,7 +73,7 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
             tmp_link = local_bin / f".{name}.new.{os.getpid()}"
             tmp_link.unlink(missing_ok=True)
             tmp_link.symlink_to(devbox_bin)
-            os.replace(tmp_link, link)
+            tmp_link.replace(link)
     return devbox_bin
 
 
@@ -87,8 +83,6 @@ def install_base_packages(cfg: dict) -> None:
         packages += ["openssh-server", "keyutils", "libpam-systemd"]
         if cfg["startup"]["home_policy"] != "mounted" and platform.machine() == "x86_64":
             packages += ["ecryptfs-utils"]
-    if "rig-panel" in cfg["packages"]:
-        packages += ["python3-gi", "gir1.2-gtk-4.0", "gir1.2-adw-1", "gnome-terminal"]
     if cfg["network"].get("oidc_renew"):
         packages += ["xvfb", "libnotify-bin"]
     cfg_mod.run("sudo", "apt-get", "update")
@@ -105,9 +99,7 @@ def install_node(cfg: dict) -> None:
     base = "https://nodejs.org/dist/" + folder + "/"
     sums = urllib.request.urlopen(base + "SHASUMS256.txt", timeout=30).read().decode()
     matches = [
-        line.split()
-        for line in sums.splitlines()
-        if re.search(r"node-v[0-9.]+-linux-" + arch + r"\.tar\.xz$", line)
+        line.split() for line in sums.splitlines() if re.search(r"node-v[0-9.]+-linux-" + arch + r"\.tar\.xz$", line)
     ]
     if len(matches) != 1:
         raise RuntimeError("Cannot identify Node release")
@@ -127,14 +119,14 @@ def install_node(cfg: dict) -> None:
             with tempfile.TemporaryDirectory(prefix=".install-", dir=store) as staged:
                 cfg_mod.run("tar", "-xJf", str(archive), "--strip-components=1", "--no-same-owner", "-C", staged)
                 Path(staged, ".agentic-complete").write_text(checksum + "\n")
-                os.rename(staged, destination)
+                Path(staged).rename(destination)
     current = store / "current"
     if current.exists() and not current.is_symlink():
         raise RuntimeError("Existing Node current path preserved")
     link = store / "current.new"
     link.unlink(missing_ok=True)
     link.symlink_to(destination)
-    os.replace(link, current)
+    link.replace(current)
 
     env_path = Path.home() / ".config/agentic-box/env.sh"
     body = ('export PATH="' + str(current / "bin") + ':$HOME/.local/bin:$HOME/.opencode/bin:$PATH"\n').encode()
@@ -228,7 +220,7 @@ def execute_step(step: dict, cfg: dict, env: dict[str, str], runner=subprocess.r
         elif stage == "configure":
             (proxy.configure_proxy if c == "proxy" else proxy.configure_t3)(cfg)
         elif stage == "verify":
-            proxy.verify(cfg, c)
+            proxy.verify(c)
         return
 
     if p == "storage":
@@ -247,13 +239,6 @@ def execute_step(step: dict, cfg: dict, env: dict[str, str], runner=subprocess.r
             run_mod.verify_sleepless(cfg)
         else:
             run_mod.configure_sleepless(cfg, c)
-        return
-
-    if p == "rig-panel":
-        if stage == "verify":
-            panel.verify_panel(cfg)
-        else:
-            panel.configure_panel(cfg)
         return
 
     if p == "hooks":
@@ -334,7 +319,9 @@ def list_catalog() -> None:
 
 
 def run_cli(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="devbox setup", description="Layered provisioning for a Linux agentic devbox.")
+    parser = argparse.ArgumentParser(
+        prog="devbox setup", description="Layered provisioning for a Linux agentic devbox."
+    )
     parser.add_argument("--config", action="append", default=[])
     parser.add_argument("--profile", choices=list(cfg_mod.PROFILES))
     parser.add_argument("--set", dest="overrides", action="append", default=[])

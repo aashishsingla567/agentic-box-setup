@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 
-from devbox import __version__, health, hooks, panel, proxy, run, setup, startup, storage, tailnet
+from devbox import __version__, health, hooks, proxy, run, setup, startup, storage, tailnet
 
 HELP_TEXT = """\
 usage: devbox <command> [args...]
@@ -27,7 +27,6 @@ Subsystems:
   awake       Prevent idle/lid sleep (`[--on|--off|<cmd...>]`, wraps `systemd-inhibit`)
   alert       Emit bounded desktop notification for agent blockers
   hooks       Install/verify optional Claude preflight/rewrite hooks
-  panel       Launch Rig Panel GUI or print `--status`
 """
 
 COMMANDS = {
@@ -44,7 +43,6 @@ COMMANDS = {
     "awake": lambda argv: run.awake_cli(argv),
     "alert": lambda argv: hooks.run_cli(["alert", *argv]),
     "hooks": lambda argv: hooks.run_cli(["hooks", *argv]),
-    "panel": lambda argv: panel.run_cli(argv),
 }
 
 

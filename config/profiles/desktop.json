@@ -6,8 +6,7 @@
     "base",
     "dev-tools",
     "runtime",
-    "storage",
-    "rig-panel"
+    "storage"
   ],
   "dev-tools": {
     "desktop": true

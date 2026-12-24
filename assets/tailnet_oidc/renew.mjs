@@ -39,7 +39,7 @@ function notify(msg) {
     const text = msg.replace(/https?:\/\/\S+/g, (u) => {
       try { return new URL(u).host + '/...'; } catch { return 'auth-url'; }
     });
-    execFileSync('notify-send', ['-u', 'critical', `Tailnet auth renew failed (${when})`, `${text}\nDetails: ${LOG}`]);
+    execFileSync('notify-send', ['-u', 'critical', `Tailnet auth renew failed (${when})`, `${text}\nDetails: ${LOG}`], { timeout: 3000 });
   } catch {}
 }
 

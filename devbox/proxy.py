@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -22,7 +23,8 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from devbox.config import ROOT, checked_release, managed_write, parse_env_file, run, safe_tar
+from devbox.config import ROOT, checked_release, managed_write, run, safe_tar
+from devbox.startup import loopback_opener
 
 DEFAULT_REPO = "router-for-me/CLIProxyAPI"
 DEFAULT_PORT = 8317
@@ -57,13 +59,6 @@ AGY_GATEWAY_MODELS = ",".join(
         "gemini-3-flash",
     ]
 )
-
-
-class NoCredentialRedirect(urllib.request.HTTPRedirectHandler):
-    """Refuse HTTP redirects so bearer tokens never follow redirects off loopback."""
-
-    def redirect_request(self, request, response, code, message, headers, url):
-        return None
 
 
 def _proxy_api_key(home: Path | None = None) -> str:
@@ -119,11 +114,14 @@ def ready(port: int | None = None) -> bool:
             f"http://127.0.0.1:{port}/v1/models",
             headers={"Authorization": "Bearer " + key},
         )
-        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoCredentialRedirect())
+        opener = loopback_opener()
         with opener.open(req, timeout=3) as response:
             payload = json.loads(response.read(1024 * 1024))
             return response.status == 200 and isinstance(payload, dict) and isinstance(payload.get("data"), list)
-    except (OSError, ValueError, urllib.error.URLError):
+    except urllib.error.HTTPError as error:
+        error.close()
+        return False
+    except (OSError, ValueError):
         return False
 
 
@@ -157,7 +155,9 @@ def install_proxy(cfg: dict) -> None:
     updated_marker = binary.with_name("cli-proxy-api.agentic-updated")
     if binary.exists():
         if not version_file.exists():
-            raise RuntimeError("Existing proxy binary preserved; select configure/verify or manage its upgrade explicitly")
+            raise RuntimeError(
+                "Existing proxy binary preserved; select configure/verify or manage its upgrade explicitly"
+            )
         installed = version_file.read_text().strip()
         if installed == version:
             return
@@ -279,9 +279,9 @@ def configure_proxy(cfg: dict) -> None:
         if config_path.is_file() and not config_path.is_symlink() and stamp.is_file():
             try:
                 existing_bytes = config_path.read_bytes()
-                existing_doc = json.loads(existing_bytes.decode())
+                existing_doc = json.loads(existing_bytes)
             except (OSError, ValueError):
-                existing_doc = None
+                existing_bytes, existing_doc = b"", None
             if (
                 isinstance(existing_doc, dict)
                 and existing_doc.get("api-keys") == [key]
@@ -396,10 +396,13 @@ def configure_t3(cfg: dict) -> None:
         run("systemctl", "--user", "start", "t3code.service")
     _install_unit_asset("agentic-health.service", enable=False)
     _install_unit_asset("agentic-health.timer", enable=True, start=start_services)
-    print("T3 uses its supported service launcher. Configure providers and Connect through their normal authentication flows.")
+    print(
+        "T3 uses its supported service launcher. "
+        "Configure providers and Connect through their normal authentication flows."
+    )
 
 
-def verify(cfg: dict, component: str = "proxy") -> None:
+def verify(component: str = "proxy") -> None:
     """Verify runtime file/unit prerequisites without modifying host state."""
     home = Path.home()
     expected = (
@@ -563,16 +566,17 @@ def _port_listening(port: int) -> bool:
 def _smoke_healthy(unit: str, port: int, smoke_model: str, poll_sleep: float = 3.0) -> tuple[bool, str]:
     for _ in range(6):
         time.sleep(poll_sleep)
-        active = subprocess.run(
-            ["systemctl", "--user", "is-active", "--quiet", unit],
-            check=False,
-        ).returncode == 0
+        active = (
+            subprocess.run(
+                ["systemctl", "--user", "is-active", "--quiet", unit],
+                check=False,
+            ).returncode
+            == 0
+        )
         if active and _port_listening(port):
             break
     else:
-        active = (
-            subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], check=False).returncode == 0
-        )
+        active = subprocess.run(["systemctl", "--user", "is-active", "--quiet", unit], check=False).returncode == 0
         if not active or not _port_listening(port):
             return False, "service inactive or port not listening"
     if shutil.which("claude"):
@@ -651,7 +655,7 @@ def _atomic_install_binary(src: Path, dest: Path) -> None:
     staging = dest.with_name(dest.name + ".new")
     shutil.copyfile(src, staging)
     staging.chmod(0o755)
-    os.replace(staging, dest)
+    staging.replace(dest)
 
 
 def update_proxy(
@@ -689,12 +693,15 @@ def update_proxy(
     def notify_alert(msg: str) -> None:
         log(f"ALERT: {msg}")
         if shutil.which("notify-send"):
-            subprocess.run(
-                ["notify-send", "-u", "critical", "cli-proxy-api update", msg],
-                check=False,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            # Without a desktop, D-Bus waits half a minute for a notification service that never starts.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                subprocess.run(
+                    ["notify-send", "-u", "critical", "cli-proxy-api update", msg],
+                    check=False,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3,
+                )
 
     cur = current_proxy_version(binary)
     try:
@@ -882,7 +889,7 @@ def _management_request(method: str, url: str, secret: str, body: dict | None = 
     req.add_header("Authorization", "Bearer " + secret)
     if data is not None:
         req.add_header("Content-Type", "application/json")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoCredentialRedirect())
+    opener = loopback_opener()
     with opener.open(req, timeout=15) as resp:
         return json.loads(resp.read().decode() or "{}")
 
@@ -903,7 +910,9 @@ def rank_accounts(
     """Rank Claude OAuth accounts by soonest 7d reset and optionally PATCH priorities."""
     home = Path.home()
     resolved_base = base if base is not None else f"http://127.0.0.1:{configured_port(home)}/v0/management"
-    resolved_secret = Path(secret_file) if secret_file is not None else home / ".config/cli-proxy-api/management-secret.txt"
+    resolved_secret = (
+        Path(secret_file) if secret_file is not None else home / ".config/cli-proxy-api/management-secret.txt"
+    )
     resolved_auth_dir = Path(auth_dir) if auth_dir is not None else home / ".config/cli-proxy-api/auths"
 
     secret: str | None = None

@@ -1,15 +1,16 @@
 #!/usr/bin/python3
 """Avoid unattended Bash permission waits; inject preflight policy and alert on input."""
+
+import contextlib
 import datetime
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
-
+from pathlib import Path
 
 POLICY = """Before long-running work, check the required tools, authentication, working
 directory, dependency setup, resource budget and task authority. Batch essential
@@ -37,15 +38,18 @@ def signal(event, data):
         command = [devbox, "alert", event]
     else:
         command = [str(Path.home() / ".local/bin/agentic-alert"), event]
-    command.extend(["--session", str(data.get("session_id", "")),
-                    "--cwd", str(data.get("cwd", ""))])
+    command.extend(["--session", str(data.get("session_id", "")), "--cwd", str(data.get("cwd", ""))])
     if os.environ.get("AGENTIC_FLOW_DRY_RUN") == "1":
         command.append("--dry-run")
-    try:
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                       stderr=subprocess.DEVNULL, timeout=1, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
+    with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=1,
+            check=False,
+        )
 
 
 def respond(data):
@@ -68,16 +72,24 @@ def respond(data):
         reason = "zsh-only parameter expansion is not supported by Claude's shell safety parser"
     elif re.search(r"\$\([^\n]*\$\(", command):
         reason = "nested command substitution can be ambiguous to Claude's shell safety parser"
-    elif (re.search(r"\b(python3?|node|perl|ruby)\b[^\n]*<<", command)
-          and re.search(r"open\([^)]*['\"][wa]\+?['\"]|\.write_text\(|\.write\(|writeFileSync|"
-                        r"\$\^I|-i\b", command)):
-        reason = ("an interpreter heredoc that writes files is opaque to Claude's shell "
-                  "safety parser; make source edits with the Edit/Write tools")
+    elif re.search(r"\b(python3?|node|perl|ruby)\b[^\n]*<<", command) and re.search(
+        r"open\([^)]*['\"][wa]\+?['\"]|\.write_text\(|\.write\(|writeFileSync|"
+        r"\$\^I|-i\b",
+        command,
+    ):
+        reason = (
+            "an interpreter heredoc that writes files is opaque to Claude's shell "
+            "safety parser; make source edits with the Edit/Write tools"
+        )
     elif "<<" not in command:
         try:
-            parsed = subprocess.run(["/bin/bash", "-n", "-c", command],
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=1, check=False)
+            parsed = subprocess.run(
+                ["/bin/bash", "-n", "-c", command],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1,
+                check=False,
+            )
             if parsed.returncode:
                 reason = "the command does not parse as bash"
         except (OSError, subprocess.TimeoutExpired):
@@ -95,25 +107,28 @@ def respond(data):
     try:
         state.mkdir(parents=True, exist_ok=True, mode=0o700)
         with (state / "rewrites.jsonl").open("a") as log:
-            os.chmod(log.name, 0o600)
+            Path(log.name).chmod(0o600)
             log.write(json.dumps(record) + "\n")
     except OSError:
         pass
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": (
-            "Command needs a syntax rewrite before permission evaluation: " + reason + ". "
-            "It has NOT executed. Return to the authorized task instead of waiting for a click. "
-            "Read the restriction, then reformulate parser-ambiguous syntax as simple "
-            "bash-compatible commands; use Edit/Write for edits and remove zsh-only "
-            "${(flags)...} expansions or nested substitutions. Preserve the operation's "
-            "meaning. Never conceal commands, switch tools, or weaken policy to evade "
-            "an explicit ask/deny rule or required authorization. Do not retry identical "
-            "syntax. If two reformulations cannot complete the authorized action, run "
-            "devbox alert rewrite-blocked, report ACTION REQUIRED with the exact blocker "
-            "and thread link, and continue independent work."
-        ),
-    }}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                "Command needs a syntax rewrite before permission evaluation: " + reason + ". "
+                "It has NOT executed. Return to the authorized task instead of waiting for a click. "
+                "Read the restriction, then reformulate parser-ambiguous syntax as simple "
+                "bash-compatible commands; use Edit/Write for edits and remove zsh-only "
+                "${(flags)...} expansions or nested substitutions. Preserve the operation's "
+                "meaning. Never conceal commands, switch tools, or weaken policy to evade "
+                "an explicit ask/deny rule or required authorization. Do not retry identical "
+                "syntax. If two reformulations cannot complete the authorized action, run "
+                "devbox alert rewrite-blocked, report ACTION REQUIRED with the exact blocker "
+                "and thread link, and continue independent work."
+            ),
+        }
+    }
 
 
 if __name__ == "__main__":

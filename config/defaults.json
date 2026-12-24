@@ -88,11 +88,6 @@
     ],
     "mode": "unchanged"
   },
-  "rig-panel": {
-    "components": [
-      "ui"
-    ]
-  },
   "hooks": {
     "components": [
       "alert"

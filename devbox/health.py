@@ -14,7 +14,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-from devbox import proxy, run as run_mod, storage, tailnet
+from devbox import proxy, storage, tailnet
+from devbox import run as run_mod
 
 DEFAULT_T3_PORT = 3773
 USER_TIMERS = (
@@ -64,7 +65,7 @@ def _check_proxy(port: int | None = None) -> str:
         f"http://127.0.0.1:{port}/v1/models",
         headers={"Authorization": "Bearer " + key},
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), proxy.NoCredentialRedirect())
+    opener = proxy.loopback_opener()
     with opener.open(req, timeout=3) as response:
         payload = json.load(response)
         models = payload.get("data", []) if isinstance(payload, dict) else []
@@ -124,9 +125,11 @@ def _check_power() -> str:
             raise RuntimeError(f"{key} is not ignore")
     if os.environ.get("XDG_CURRENT_DESKTOP") or shutil.which("cinnamon"):
         for key in run_mod.GSETTINGS_KEYS:
-            if key[0] == "org.cinnamon.settings-daemon.plugins.power":
-                if _cmd("/usr/bin/gsettings", "get", key[0], key[1]) != "'nothing'":
-                    raise RuntimeError(f"Cinnamon {key[1]} is not nothing")
+            if (
+                key[0] == "org.cinnamon.settings-daemon.plugins.power"
+                and _cmd("/usr/bin/gsettings", "get", key[0], key[1]) != "'nothing'"
+            ):
+                raise RuntimeError(f"Cinnamon {key[1]} is not nothing")
     return "logind lid/idle sleep disabled"
 
 
@@ -166,7 +169,19 @@ def _timer_states() -> dict[str, dict[str, str]]:
     states: dict[str, dict[str, str]] = {}
     for unit in USER_TIMERS:
         p = subprocess.run(
-            ["systemctl", "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "UnitFileState", "--value"],
+            [
+                "systemctl",
+                "--user",
+                "show",
+                unit,
+                "-p",
+                "LoadState",
+                "-p",
+                "ActiveState",
+                "-p",
+                "UnitFileState",
+                "--value",
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -274,7 +289,8 @@ def health_cli(argv: list[str] | None = None) -> int:
         items = [("proxy", lambda: _check_proxy(proxy_port))]
         if args.proxy_ready:
             return items
-        return items + [
+        return [
+            *items,
             ("services", _check_units),
             ("t3", lambda: _check_t3(t3_port)),
             ("tailscale", lambda: _check_tailnet()),
@@ -318,7 +334,9 @@ def health_cli(argv: list[str] | None = None) -> int:
 
 
 def status_cli(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="devbox status", description="Unified devbox readiness, storage, and timer status.")
+    parser = argparse.ArgumentParser(
+        prog="devbox status", description="Unified devbox readiness, storage, and timer status."
+    )
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--proxy-port", type=int, default=None)
     parser.add_argument("--t3-port", type=int, default=None)
@@ -346,7 +364,9 @@ def status_cli(argv: list[str] | None = None) -> int:
 
 
 def doctor_cli(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="devbox doctor", description="Diagnose devbox issues and apply safe idempotent fixes.")
+    parser = argparse.ArgumentParser(
+        prog="devbox doctor", description="Diagnose devbox issues and apply safe idempotent fixes."
+    )
     parser.add_argument("--fix", action="store_true", help="apply safe idempotent recoveries (never deletes user data)")
     parser.add_argument("--t3", action="store_true", help="also delegate T3 repair to `t3 doctor` when --fix is set")
     parser.add_argument("--proxy-port", type=int, default=None)

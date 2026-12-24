@@ -1,0 +1,32 @@
+[project]
+name = "devbox"
+description = "Set up, run and check a remote Linux box for coding agents"
+version = "3.0.0"
+requires-python = ">=3.10"
+# The box runs this with its system Python, before any package manager exists.
+dependencies = []
+
+[dependency-groups]
+dev = ["pyright", "pytest", "pytest-xdist", "ruff"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--strict-config", "--strict-markers", "-n=auto"]
+xfail_strict = true
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 120
+extend-include = ["bin/devbox"]
+
+[tool.ruff.lint]
+select = ["ARG", "B", "C4", "E", "F", "I", "PT", "PTH", "RET", "RUF", "SIM", "UP", "W"]
+
+[tool.pyright]
+include = ["bin/devbox", "devbox", "tests"]
+pythonVersion = "3.10"
+typeCheckingMode = "standard"

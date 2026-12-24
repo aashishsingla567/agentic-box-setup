@@ -11,7 +11,7 @@ The end-to-end instructions are in [NEW-MACHINE.md](NEW-MACHINE.md). The schema/
 | OS | Print official installation guidance; check OS/CPU/Python compatibility | USB creation, OS installer, disk layout/encryption, firmware, drivers, locale/user |
 | Base | apt prerequisites; verified user-local Node and PATH hook | Working apt/network/sudo and a real systemd user session |
 | Agent tools | Individually install Codex, Claude Code, OpenCode, Cursor agent, agy, T3, Tailscale | Select tools, accept supported account flows, authenticate each needed provider |
-| Desktop tools | Optional T3 desktop, Cursor editor, Antigravity app/IDE, Rig Panel | Choose an OS desktop and select those tools; `desktop=true` alone does not select all tools |
+| Desktop tools | Optional T3 desktop, Cursor editor, Antigravity app/IDE | Choose an OS desktop and select those tools; `desktop=true` alone does not select all tools |
 | Proxy | Pin/check/download CLIProxyAPI; create private fresh key/config; loopback user service | Authenticate its accounts; configure desired adapters to use it; review any unknown pre-existing runtime |
 | T3 | Supported service launcher, port/PATH/proxy environment, local API readiness ordering and optional server limits | Provider/model setup, T3 Connect enrollment and external pairing/access test |
 | Remote access | Install Tailscale; optional explicit join; preserve Running identities; opt-in root-backed SSH keys | Persistent OS network, public key entry, host fingerprint check, firewall/recovery path and OIDC enrollment |
@@ -28,7 +28,7 @@ The default schema is not the same as an all-components production deployment. I
 
 Use the wizard's `headless-heavy` profile for the normal remote-agent path. It installs base prerequisites/Node, Codex/Claude Code/OpenCode/T3/Tailscale CLI, proxy/T3 runtime and user storage timers. It permits starting fresh services, keeps cleanup off and omits desktop apps. It does not enroll SSH keys, join a tailnet, authenticate model providers, configure Connect or enable persistent power policy by itself.
 
-The smaller [new-headless example](../config/examples/new-headless.json) explicitly selects four CLIs and omits OpenCode. The `desktop` profile adds Rig Panel and enables desktop assets for tools actually selected; its default storage profile is balanced. The `minimal` profile omits runtime/timers. The `existing-machine` profile installs storage only.
+The smaller [new-headless example](../config/examples/new-headless.json) explicitly selects four CLIs and omits OpenCode. The `desktop` profile enables desktop assets for tools actually selected; its default storage profile is balanced. The `minimal` profile omits runtime/timers. The `existing-machine` profile installs storage only.
 
 `./install.sh` without arguments is a read-only plan. `--apply` executes selected stages. `--stage verify` runs diagnostic checks without an apply flag; `--plan` previews those too. The bare default schema has `runtime.start_services=false`, so configuring a missing T3 service stops with an explanation until its supported start-on-install behavior is explicitly allowed. Use a reviewed profile/config rather than assuming every invocation does a full setup.
 

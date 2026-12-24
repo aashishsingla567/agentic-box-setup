@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import fcntl
 import hashlib
@@ -53,7 +54,7 @@ def alert(event: str, session: str = "", cwd: str = "", dry_run: bool = False) -
         }
         # Deliberately omit prompts, commands, credentials, and hook input.
         with (state / "alerts.jsonl").open("a") as log:
-            os.chmod(log.name, 0o600)
+            Path(log.name).chmod(0o600)
             log.write(json.dumps(record) + "\n")
     if dry_run:
         return
@@ -85,7 +86,7 @@ def alert(event: str, session: str = "", cwd: str = "", dry_run: bool = False) -
     for command in commands:
         if has_timeout:
             command = ["timeout", "3s", *command]
-        try:
+        with contextlib.suppress(OSError):
             subprocess.Popen(
                 command,
                 env=env,
@@ -95,8 +96,6 @@ def alert(event: str, session: str = "", cwd: str = "", dry_run: bool = False) -
                 start_new_session=True,
                 close_fds=True,
             )
-        except OSError:
-            pass
 
 
 def _hook_paths(home: Path) -> tuple[Path, Path, str]:
@@ -121,10 +120,9 @@ def _atomic_write_json(path: Path, data: dict) -> None:
             out.write(payload)
             out.flush()
             os.fsync(out.fileno())
-        os.replace(tmp_name, path)
+        Path(tmp_name).replace(path)
     finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        Path(tmp_name).unlink(missing_ok=True)
 
 
 def _has_registered_hook(entries: list, command: str) -> bool:

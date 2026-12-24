@@ -22,3 +22,9 @@ private/
 .audit/
 *.egg-info/
 
+
+# Tool caches and builds
+build/
+.venv/
+.pytest_cache/
+.ruff_cache/

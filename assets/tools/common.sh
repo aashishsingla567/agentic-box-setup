@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Shared helpers. Each installer has a private temporary directory.
 have() { command -v "$1" >/dev/null 2>&1; }
 need_node() {

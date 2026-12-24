@@ -7,25 +7,25 @@ Python 3.10+ standard library only.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from contextlib import contextmanager
 import datetime as dt
 import fcntl
 import hashlib
 import heapq
 import json
 import os
-from pathlib import Path
-import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
+from collections.abc import Sequence
+from contextlib import contextmanager, suppress
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
-GIB = 1024 ** 3
+GIB = 1024**3
 _DEFAULT_HOME = Path.home()
 HOME = _DEFAULT_HOME
 _DEFAULT_STATE = Path(os.environ.get("XDG_STATE_HOME", _DEFAULT_HOME / ".local/state")) / "dev-storage"
@@ -128,7 +128,8 @@ Description=Read-only system storage audit excluding encrypted-home backing file
 [Service]
 Type=oneshot
 Environment=XDG_STATE_HOME=/var/lib
-ExecStart=/usr/bin/python3 /usr/local/lib/dev-storage/dev_storage_linux.py audit --scheduled --root / --exclude /home/.ecryptfs
+ExecStart=/usr/bin/python3 /usr/local/lib/dev-storage/dev_storage_linux.py \\
+    audit --scheduled --root / --exclude /home/.ecryptfs
 Nice=19
 IOSchedulingClass=idle
 CPUQuota=25%
@@ -214,21 +215,21 @@ def _atomic_write_bytes(path: Path, data: bytes, mode: int = 0o600) -> None:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp_name, path)
+        Path(tmp_name).replace(path)
     finally:
-        if os.path.exists(tmp_name):
-            os.unlink(tmp_name)
+        Path(tmp_name).unlink(missing_ok=True)
 
 
 def _managed_write_bytes(path: Path, data: bytes, mode: int = 0o644) -> None:
     stamp = path.with_name(path.name + ".agentic-sha256")
     if path.is_symlink() or stamp.is_symlink():
         raise RuntimeError("Managed file cannot be a symlink: " + str(path))
-    if path.exists():
-        if not stamp.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp.read_text().strip():
-            if path.read_bytes() == data:
-                return
-            raise RuntimeError("Existing unmanaged or modified unit preserved: " + str(path))
+    if path.exists() and (
+        not stamp.exists() or hashlib.sha256(path.read_bytes()).hexdigest() != stamp.read_text().strip()
+    ):
+        if path.read_bytes() == data:
+            return
+        raise RuntimeError("Existing unmanaged or modified unit preserved: " + str(path))
     _atomic_write_bytes(path, data, mode=mode)
     _atomic_write_bytes(stamp, (hashlib.sha256(data).hexdigest() + "\n").encode(), mode=0o600)
 
@@ -244,7 +245,7 @@ def atomic_json(path: str | Path, value: object) -> None:
         with os.fdopen(fd, "w") as stream:
             json.dump(value, stream, indent=2)
             stream.write("\n")
-        os.replace(temporary, path)
+        temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -265,7 +266,7 @@ def filesystem(path: str | Path) -> dict:
     available = s.f_bavail * s.f_frsize
     return {
         "path": str(path),
-        "device": os.stat(path).st_dev,
+        "device": Path(path).stat().st_dev,
         "total": total,
         "used": total - free,
         "free": free,
@@ -310,18 +311,22 @@ def category(path: Path, home: Path | None = None) -> str:
         return "git-history"
     if any(p in {".next", ".nuxt", ".turbo", "target", ".gradle", "build", "dist"} for p in parts):
         return "build-artifacts"
-    if owner == "project-source-and-data" or parts and parts[0] in {
-        "Development",
-        "refs",
-        "agentic-box-setup",
-        "tailnet-devbox",
-    }:
+    if owner == "project-source-and-data" or (
+        parts
+        and parts[0]
+        in {
+            "Development",
+            "refs",
+            "agentic-box-setup",
+            "tailnet-devbox",
+        }
+    ):
         return "project-source-and-data"
     return "other-home-files"
 
 
 def scan(
-    roots: list[str | Path],
+    roots: Sequence[str | Path],
     excludes: tuple[str, ...] | list[str] = (),
     home: Path | None = None,
     progress: bool = False,
@@ -340,7 +345,7 @@ def scan(
     errors: list[dict] = []
     skipped: list[dict] = []
     counts: Counter[str] = Counter()
-    exclude_set = {os.path.abspath(p) for p in excludes}
+    exclude_set = {str(Path(p).resolve()) for p in excludes}
     last_progress = time.monotonic()
 
     if backing_root is not None:
@@ -416,7 +421,7 @@ def scan(
                         a, b = visit(Path(entry.path), device, depth + 1, child_backing)
                         allocated += a
                         apparent += b
-                if depth <= 3 or allocated >= 256 * 1024 ** 2:
+                if depth <= 3 or allocated >= 256 * 1024**2:
                     directory_rows.append(
                         {
                             "path": str(path),
@@ -445,7 +450,7 @@ def scan(
 
     totals = []
     for root in roots:
-        root_path = Path(os.path.abspath(root))
+        root_path = Path(root).resolve()
         device = (backing_root if backing_root is not None else root_path).lstat().st_dev
         a, b = visit(root_path, device, backing=backing_root)
         totals.append({"path": str(root_path), "allocated": a, "apparent": None if backing_root is not None else b})
@@ -485,7 +490,7 @@ def scan(
 
 def memory() -> dict[str, int]:
     result: dict[str, int] = {}
-    with open("/proc/meminfo") as stream:
+    with Path("/proc/meminfo").open() as stream:
         for line in stream:
             key, rest = line.split(":", 1)
             result[key] = int(rest.split()[0]) * 1024
@@ -496,10 +501,8 @@ def resources() -> dict:
     mem = memory()
     pressure = {}
     for kind in ("cpu", "memory", "io"):
-        try:
+        with suppress(OSError):
             pressure[kind] = Path(f"/proc/pressure/{kind}").read_text().strip()
-        except OSError:
-            pass
     return {
         "cpu_threads": os.cpu_count(),
         "load": os.getloadavg(),
@@ -632,7 +635,7 @@ def candidate_files(home: Path, days: float, now: float | None = None):
                     continue
 
 
-def unlink_checked(root: Path, path: Path, expected: os.stat_result) -> None:
+def unlink_checked(path: Path, expected: os.stat_result) -> None:
     """Anchor every directory with O_NOFOLLOW; reject replaced/touched files."""
     parts = path.absolute().parts
     fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
@@ -676,7 +679,7 @@ def clean(cfg: dict, apply: bool = False) -> dict:
         result["files"] += 1
         if apply:
             try:
-                unlink_checked(root, path, s)
+                unlink_checked(path, s)
                 result["removed_bytes"] += s.st_blocks * 512
                 summary["removed_bytes"] += s.st_blocks * 512
             except (OSError, RuntimeError) as error:
@@ -780,11 +783,11 @@ def check(cfg: dict) -> dict:
     warnings: list[str] = []
     for volume in volumes:
         if volume["available"] < cfg["critical_available_gib"] * GIB:
-            warnings.append(f'{volume["path"]}: CRITICAL available below emergency floor')
+            warnings.append(f"{volume['path']}: CRITICAL available below emergency floor")
         elif volume["available"] < cfg["minimum_available_gib"] * GIB:
-            warnings.append(f'{volume["path"]}: available below free-space target')
+            warnings.append(f"{volume['path']}: available below free-space target")
         if volume["inodes"] and volume["inodes_used"] / volume["inodes"] > 0.8:
-            warnings.append(f'{volume["path"]}: inode usage exceeds 80%')
+            warnings.append(f"{volume['path']}: inode usage exceeds 80%")
     warnings.extend(busy_reasons())
     snapshot_dir = Path("/timeshift/snapshots")
     snapshot_health: dict = {}
@@ -873,10 +876,9 @@ def install_user_storage(cfg: dict) -> None:
             atomic_json(cfg_path, existing)
 
     policy = {**defaults(), **existing}
-    if existing:
-        # Preserve existing workload keys while updating profile defaults cleanly.
-        if isinstance(existing.get("workload"), dict):
-            policy["workload"] = dict(existing["workload"])
+    # Preserve existing workload keys while updating profile defaults cleanly.
+    if isinstance(existing.get("workload"), dict):
+        policy["workload"] = dict(existing["workload"])
     _apply_profile_to_policy(policy, storage_cfg.get("profile"))
 
     budgets = dict(policy.get("budgets_gib") or {})
@@ -978,7 +980,13 @@ def install_system_policy(cfg: dict) -> None:
             if Path(existing_path).exists():
                 srun("cp", "-a", existing_path, f"{backup_dir}/{Path(existing_path).name}")
 
-        srun("install", "-m", "0644", str(stage / "60-dev-storage.conf"), "/etc/systemd/journald.conf.d/60-dev-storage.conf")
+        srun(
+            "install",
+            "-m",
+            "0644",
+            str(stage / "60-dev-storage.conf"),
+            "/etc/systemd/journald.conf.d/60-dev-storage.conf",
+        )
         srun("install", "-m", "0644", str(stage / "99-zz-dev-storage.conf"), "/etc/sysctl.d/99-zz-dev-storage.conf")
         srun("sysctl", "-p", "/etc/sysctl.d/99-zz-dev-storage.conf")
 
@@ -1032,11 +1040,11 @@ def verify_storage(cfg: dict, component: str) -> None:
     if component == "system":
         if not Path("/etc/systemd/system/dev-storage-system-audit.timer").is_file():
             raise RuntimeError("System storage policy is missing")
-        if cfg["storage"].get("memory_zswap"):
-            if not Path("/usr/local/sbin/dev-memory-setup").is_file() or not Path(
-                "/etc/systemd/system/dev-memory-setup.service"
-            ).is_file():
-                raise RuntimeError("Memory zswap policy is missing")
+        if cfg["storage"].get("memory_zswap") and (
+            not Path("/usr/local/sbin/dev-memory-setup").is_file()
+            or not Path("/etc/systemd/system/dev-memory-setup.service").is_file()
+        ):
+            raise RuntimeError("Memory zswap policy is missing")
         print("System storage audit timer installed; inspect systemctl status dev-storage-system-audit.timer")
         return
     if component == "limits":
@@ -1071,7 +1079,7 @@ def run_underlay(mountpoint: str, output_path: str, inside_private_namespace: bo
     """Read-only audit of files hidden below an active mount using a private mount namespace."""
     if os.geteuid() != 0:
         raise ValueError("underlay requires root; run with sudo")
-    target = Path(os.path.abspath(mountpoint))
+    target = Path(mountpoint).resolve()
     if not target.is_dir() or target == Path("/") or not target.is_mount():
         raise ValueError("choose an existing mountpoint below /")
     if not inside_private_namespace:
@@ -1090,7 +1098,7 @@ def run_underlay(mountpoint: str, output_path: str, inside_private_namespace: bo
                 output_path,
             ],
         )
-    if os.readlink("/proc/self/ns/mnt") == os.readlink("/proc/1/ns/mnt"):
+    if Path("/proc/self/ns/mnt").readlink() == Path("/proc/1/ns/mnt").readlink():
         raise RuntimeError("refusing to mount in the system mount namespace")
     os.umask(0o077)
     output = Path(output_path).absolute()
@@ -1103,8 +1111,7 @@ def run_underlay(mountpoint: str, output_path: str, inside_private_namespace: bo
         subprocess.run(["mount", "-o", "remount,bind,ro", str(view)], check=True)
         proc = subprocess.run(
             ["du", "-x", "-B1", "--max-depth=3", "--null", str(view / target.relative_to("/"))],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             check=False,
         )
         rows = []
@@ -1192,15 +1199,10 @@ def main(argv: list[str] | None = None) -> int:
             roots = [Path(p).expanduser().absolute() for p in (args.root or cfg["audit_roots"])]
             # Avoid duplicate accounting from explicitly overlapping roots.
             for i, root in enumerate(roots):
-                if any(
-                    root == other or root in other.parents or other in root.parents
-                    for other in roots[i + 1 :]
-                ):
+                if any(root == other or root in other.parents or other in root.parents for other in roots[i + 1 :]):
                     raise ValueError("audit roots must not overlap")
             home = _home()
-            backing = args.encrypted_backing_root or (
-                cfg.get("encrypted_backing_root") if roots == [home] else None
-            )
+            backing = args.encrypted_backing_root or (cfg.get("encrypted_backing_root") if roots == [home] else None)
             result = scan(roots, args.exclude, home=home, progress=True, backing_root=backing)
             result["resources"] = resources()
             result["filesystems"] = [filesystem(p) for p in roots]

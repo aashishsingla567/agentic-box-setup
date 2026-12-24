@@ -1,0 +1,57 @@
+//! `devbox-health` says whether this machine is ready for coding agents.
+//!
+//! It exits with 0 if every check passes or only warns, and with 1 if one fails.
+
+#![dialect(Rust)]
+
+mod checks;
+mod json;
+mod shell;
+
+use std::thread;
+
+use checks::{Check, Level, Report};
+
+fn main() -> u8 {
+    if std::env::args().nth(1).is_some() {
+        println!("usage: devbox-health\n\nChecks what coding agents need on this machine. Exits with 1 if a check fails.");
+        return 0;
+    }
+
+    let mut running = Vec::new();
+    for check in checks::all() {
+        running.push((check.name, thread::spawn(move || run(&check))));
+    }
+
+    let (mut failed, mut warned) = (0u32, 0u32);
+    for (name, report) in running {
+        let Ok(Report { level, detail }) = report.join();
+        let word = match level {
+            Level::Ok => "ok",
+            Level::Warn => {
+                warned += 1;
+                "warn"
+            }
+            Level::Fail => {
+                failed += 1;
+                "FAIL"
+            }
+        };
+        println!("{word:<5} {name:<10} {detail}");
+    }
+
+    if failed > 0 {
+        println!("\nNOT READY: {failed} failed, {warned} to look at");
+        return 1;
+    }
+    if warned > 0 {
+        println!("\nREADY, {warned} to look at");
+    } else {
+        println!("\nREADY");
+    }
+    0
+}
+
+fn run(check: &Check) -> Report {
+    (check.judge)(&shell::run(check.command))
+}

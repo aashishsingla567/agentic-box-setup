@@ -14,7 +14,7 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin` (and `rig-panel` when the `desktop` profile or `devbox panel install` is run).
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin`.
 
 ## Daily Operations & Post-Reboot Resume
 
@@ -28,6 +28,29 @@ devbox doctor --fix            # safe idempotent recovery (daemon-reload, restar
 
 > Note: On a locked eCryptfs home, `~/.local/bin/devbox` resides inside `$HOME`, so run `/usr/local/bin/agentic-startup unlock` (or `/usr/local/bin/agentic-startup up`) first after a reboot.
 
+## Is the machine ready?
+
+```console
+$ devbox-health
+ok    t3         answers
+ok    proxy      57 models
+ok    accounts   with quota: claude 2/3, codex 1/1
+ok    tailscale  online, key valid for 45 h
+FAIL  services   dev-storage-check.timer will not run again
+...
+
+NOT READY: 1 failed, 0 to look at
+```
+
+It runs 13 checks at once: T3, the proxy, account quotas, Tailscale, GitHub sign-in, the Git SSH key, tools, services and timers, start at boot, disk, memory, heat, and power. It has no options, and changes nothing. It exits with 1 if a check fails.
+
+It is written in [Rattle](https://github.com/anthropics/rattle), a research preview. The build skips Rattle's proofs, so its tests are what vouch for it. T3 waits at boot for `devbox health --proxy-ready`, which stays in Python so that a start never depends on Rattle.
+
+```bash
+sudo apt install bubblewrap gcc curl
+health/build.sh ~/.local/bin/devbox-health   # the first build downloads 112 MB
+```
+
 ## Subsystems
 
 | Command | Purpose | Delegates to OSS |
@@ -40,7 +63,19 @@ devbox doctor --fix            # safe idempotent recovery (daemon-reload, restar
 | `devbox run` | `heavy [--light]` flock serializer, `build` / `agent` cgroup slice runners | `systemd-run --user --scope` |
 | `devbox awake` | On-demand or persistent 24/7 lid-closed mode (`--on`, `--off`, `[cmd...]`) | `systemd-inhibit`, `logind`, `gsettings` |
 | `devbox hooks` / `alert` | Optional Claude preflight/rewrite hooks and bounded desktop blocker alerts | `notify-send`, Claude Code hooks |
-| `devbox panel` | Optional GTK4/libadwaita or text status panel | GTK4 / libadwaita |
+
+## Development
+
+Install [uv](https://docs.astral.sh/uv/), and then run what CI runs:
+
+```bash
+uv run ruff check && uv run ruff format --check && uv run pyright
+health/build.sh && uv run pytest
+```
+
+Write the test first. Run it and see it fail for the reason you expect, and then change the code. A test drives a command or a public function and checks what a user would see. Fix what a tool reports instead of ignoring it.
+
+The code that runs on the box uses only Python 3.10's standard library, since it runs before anything is installed. To add a check to `devbox-health`, add a test to `tests/test_health_cli.py` and an entry to `health/src/checks.rt`.
 
 ## Boundaries & Safety
 

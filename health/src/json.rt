@@ -1,0 +1,177 @@
+//! Reads JSON.
+
+#![dialect(Rust)]
+
+/// How deeply lists and objects may nest.
+const DEPTH: u32 = 64;
+
+pub enum Json {
+    Null,
+    Bool(bool),
+    Number,
+    Text(String),
+    List(Vec<Json>),
+    Object(Vec<(String, Json)>),
+}
+
+impl Json {
+    pub fn parse(text: &str) -> Option<Json> {
+        let mut reader = Reader { bytes: text.as_bytes(), at: 0 };
+        let value = reader.value(DEPTH)?;
+        reader.skip_space();
+        if reader.at == reader.bytes.len() { Some(value) } else { None }
+    }
+
+    /// The field of that name, or null if there is none.
+    pub fn get(&self, name: &str) -> &Json {
+        if let Json::Object(fields) = self {
+            for (key, value) in fields {
+                if key.as_str() == name {
+                    return value;
+                }
+            }
+        }
+        &Json::Null
+    }
+
+    pub fn items(&self) -> &[Json] {
+        match self {
+            Json::List(items) => items.as_slice(),
+            _ => &[],
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        match self {
+            Json::Text(text) => text.as_str(),
+            _ => "",
+        }
+    }
+
+    pub fn is_true(&self) -> bool {
+        matches!(self, Json::Bool(true))
+    }
+}
+
+struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl Reader<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.at).copied()
+    }
+
+    fn next(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.at += 1;
+        Some(byte)
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(b' ' | b'\n' | b'\r' | b'\t') = self.peek() {
+            self.at += 1;
+        }
+    }
+
+    /// Skips this byte and the space before it, if it comes next.
+    fn accept(&mut self, byte: u8) -> bool {
+        self.skip_space();
+        let found = self.peek() == Some(byte);
+        if found {
+            self.at += 1;
+        }
+        found
+    }
+
+    fn value(&mut self, depth: u32) -> Option<Json> {
+        if depth == 0 {
+            return None;
+        }
+        self.skip_space();
+        match self.peek()? {
+            b'{' => self.object(depth - 1),
+            b'[' => self.list(depth - 1),
+            b'"' => Some(Json::Text(self.string()?)),
+            b't' => self.word("true", Json::Bool(true)),
+            b'f' => self.word("false", Json::Bool(false)),
+            b'n' => self.word("null", Json::Null),
+            _ => self.number(),
+        }
+    }
+
+    fn word(&mut self, word: &str, value: Json) -> Option<Json> {
+        for expected in word.bytes() {
+            if self.next()? != expected {
+                return None;
+            }
+        }
+        Some(value)
+    }
+
+    fn number(&mut self) -> Option<Json> {
+        let start = self.at;
+        while let Some(b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E') = self.peek() {
+            self.at += 1;
+        }
+        if self.at > start { Some(Json::Number) } else { None }
+    }
+
+    fn list(&mut self, depth: u32) -> Option<Json> {
+        self.at += 1;
+        let mut items = Vec::new();
+        if self.accept(b']') {
+            return Some(Json::List(items));
+        }
+        loop {
+            items.push(self.value(depth)?);
+            if self.accept(b']') {
+                return Some(Json::List(items));
+            }
+            if !self.accept(b',') {
+                return None;
+            }
+        }
+    }
+
+    fn object(&mut self, depth: u32) -> Option<Json> {
+        self.at += 1;
+        let mut fields = Vec::new();
+        if self.accept(b'}') {
+            return Some(Json::Object(fields));
+        }
+        loop {
+            self.skip_space();
+            let name = self.string()?;
+            if !self.accept(b':') {
+                return None;
+            }
+            fields.push((name, self.value(depth)?));
+            if self.accept(b'}') {
+                return Some(Json::Object(fields));
+            }
+            if !self.accept(b',') {
+                return None;
+            }
+        }
+    }
+
+    /// Reads a string. No check looks at an escaped character, so each becomes a `?`.
+    fn string(&mut self) -> Option<String> {
+        if self.next()? != b'"' {
+            return None;
+        }
+        let mut bytes = Vec::new();
+        loop {
+            match self.next()? {
+                b'"' => return Some(String::from_utf8_lossy(&bytes).to_string()),
+                b'\\' => {
+                    self.next()?;
+                    bytes.push(b'?');
+                }
+                byte => bytes.push(byte),
+            }
+        }
+    }
+}
