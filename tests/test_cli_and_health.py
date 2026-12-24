@@ -156,37 +156,14 @@ class UnifiedCliTests(unittest.TestCase):
         self.assertEqual(summary["checks"]["tailnet"]["state"], "ok")
         self.assertEqual(summary["overall"], "ready")
 
-    def test_panel_shim_not_created_and_stale_symlink_healed(self):
-        from devbox import panel
-
+    def test_install_devbox_shims_refuses_a_foreign_devbox_symlink(self):
         with tempfile.TemporaryDirectory() as temp:
             home = Path(temp)
             local_bin = home / ".local/bin"
             local_bin.mkdir(parents=True)
-            devbox_bin = local_bin / "devbox"
-            devbox_bin.symlink_to(ROOT / "bin/devbox")
-            # Simulate stale rig-panel -> devbox symlink from earlier versions.
-            (local_bin / "rig-panel").symlink_to(devbox_bin)
-
-            setup.install_devbox_shims(home=home, include_shims=True)
-            self.assertFalse((local_bin / "rig-panel").exists())
-
-            with patch.object(panel.Path, "home", return_value=home), \
-                 patch.object(panel, "_check_panel_dependencies"):
-                panel.configure_panel({})
-                self.assertTrue((local_bin / "rig-panel").is_file())
-                self.assertFalse((local_bin / "rig-panel").is_symlink())
-                # Even if a symlink somehow exists, _panel_executables must not feed bin/devbox to bash.
-                (local_bin / "rig-panel").unlink()
-                (local_bin / "rig-panel").symlink_to(devbox_bin)
-                bin_path, _ = panel._panel_executables(home)
-                self.assertEqual(bin_path, ROOT / "assets/rig_panel/bin/rig-panel")
-
-            # Unmanaged devbox symlink (e.g., Jetify devbox) must never be clobbered.
-            other_bin = Path(temp) / "other-devbox"
-            other_bin.write_text("#!/bin/sh\n")
-            devbox_bin.unlink()
-            devbox_bin.symlink_to(other_bin)
+            foreign = home / "other-devbox"
+            foreign.write_text("#!/bin/sh\n")
+            (local_bin / "devbox").symlink_to(foreign)
             with self.assertRaisesRegex(RuntimeError, "unmanaged symlink"):
                 setup.install_devbox_shims(home=home, include_shims=False)
 

@@ -14,7 +14,7 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin` (and `rig-panel` when the `desktop` profile or `devbox panel install` is run).
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin`.
 
 ## Daily Operations & Post-Reboot Resume
 
@@ -40,7 +40,6 @@ devbox doctor --fix            # safe idempotent recovery (daemon-reload, restar
 | `devbox run` | `heavy [--light]` flock serializer, `build` / `agent` cgroup slice runners | `systemd-run --user --scope` |
 | `devbox awake` | On-demand or persistent 24/7 lid-closed mode (`--on`, `--off`, `[cmd...]`) | `systemd-inhibit`, `logind`, `gsettings` |
 | `devbox hooks` / `alert` | Optional Claude preflight/rewrite hooks and bounded desktop blocker alerts | `notify-send`, Claude Code hooks |
-| `devbox panel` | Optional GTK4/libadwaita or text status panel | GTK4 / libadwaita |
 
 ## Boundaries & Safety
 

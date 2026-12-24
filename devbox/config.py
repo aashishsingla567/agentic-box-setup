@@ -49,7 +49,6 @@ COMPONENTS = {
     "startup": ("ssh", "home", "workspace", "health"),
     "storage": ("audit", "system", "limits"),
     "sleepless": ("cli", "power"),
-    "rig-panel": ("ui",),
     "hooks": ("alert",),
 }
 
@@ -60,7 +59,6 @@ STAGES = {
     "startup": ("configure", "verify"),
     "storage": ("configure", "verify"),
     "sleepless": ("configure", "verify"),
-    "rig-panel": ("install", "verify"),
     "hooks": ("configure", "verify"),
 }
 

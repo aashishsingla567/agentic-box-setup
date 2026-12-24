@@ -1,4 +1,4 @@
-"""Unit tests for devbox.proxy, devbox.tailnet, devbox.hooks, and devbox.panel."""
+"""Unit tests for devbox.proxy, devbox.tailnet, and devbox.hooks."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from devbox import config as devbox_config  # noqa: E402
-from devbox import hooks, panel, proxy, tailnet  # noqa: E402
+from devbox import hooks, proxy, tailnet  # noqa: E402
 
 
 def _make_proxy_tarball(dest: Path, binary_bytes: bytes) -> str:
@@ -433,7 +433,7 @@ class ProxyUpdaterAndRankerTests(unittest.TestCase):
             self.assertEqual(env2["AGY_LLM_GATEWAY_HEADERS"], "X-Session-ID: custom-id")
 
 
-class TailnetHooksPanelTests(unittest.TestCase):
+class TailnetHooksTests(unittest.TestCase):
     def test_tailnet_env_generation_zero_hardcoded_orgs_and_renders_node(self) -> None:
         cfg = copy.deepcopy(devbox_config.DEFAULTS)
         cfg["network"]["account"] = "alice@example.invalid"
@@ -567,22 +567,6 @@ class TailnetHooksPanelTests(unittest.TestCase):
             self.assertEqual(entry["event"], "question")
             self.assertEqual(entry["workspace"], "work")
             self.assertTrue(entry["dry_run"])
-
-    def test_panel_configure_verify_and_status_delegation(self) -> None:
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            patch.object(panel.Path, "home", return_value=Path(tmp)),
-            patch.object(panel, "_check_panel_dependencies"),
-        ):
-            panel.configure_panel(copy.deepcopy(devbox_config.DEFAULTS))
-            panel.verify_panel(copy.deepcopy(devbox_config.DEFAULTS))
-            desktop = (Path(tmp) / ".local/share/applications/rig-panel.desktop").read_text()
-            self.assertIn(f"Icon={Path(tmp)}/.local/share/icons/hicolor/scalable/apps/rig-panel.svg", desktop)
-
-            with patch.object(panel.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as mock_sub:
-                rc = panel.run_cli(["status"])
-            self.assertEqual(rc, 0)
-            self.assertEqual(mock_sub.call_args.args[0][-1], "--status")
 
     def test_no_hardcoded_personal_strings_in_repo(self) -> None:
         import re

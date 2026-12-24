@@ -17,7 +17,7 @@ import urllib.request
 from pathlib import Path
 
 from devbox import config as cfg_mod
-from devbox import hooks, panel, proxy, run as run_mod, startup_install, storage, tailnet
+from devbox import hooks, proxy, run as run_mod, startup_install, storage, tailnet
 
 TOOLS_BIN = {
     "opencode": "opencode",
@@ -60,11 +60,6 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
     tmp.symlink_to(target)
     os.replace(tmp, devbox_bin)
 
-    # Heal stale rig-panel shim symlinks from earlier revisions without touching real rig-panel scripts.
-    stale_panel = local_bin / "rig-panel"
-    if stale_panel.is_symlink() and stale_panel.resolve() in {target.resolve(), devbox_bin.resolve()}:
-        stale_panel.unlink()
-
     if include_shims:
         managed_targets = {target.resolve(), devbox_bin.resolve()}
         for name in SHIM_NAMES:
@@ -87,8 +82,6 @@ def install_base_packages(cfg: dict) -> None:
         packages += ["openssh-server", "keyutils", "libpam-systemd"]
         if cfg["startup"]["home_policy"] != "mounted" and platform.machine() == "x86_64":
             packages += ["ecryptfs-utils"]
-    if "rig-panel" in cfg["packages"]:
-        packages += ["python3-gi", "gir1.2-gtk-4.0", "gir1.2-adw-1", "gnome-terminal"]
     if cfg["network"].get("oidc_renew"):
         packages += ["xvfb", "libnotify-bin"]
     cfg_mod.run("sudo", "apt-get", "update")
@@ -247,13 +240,6 @@ def execute_step(step: dict, cfg: dict, env: dict[str, str], runner=subprocess.r
             run_mod.verify_sleepless(cfg)
         else:
             run_mod.configure_sleepless(cfg, c)
-        return
-
-    if p == "rig-panel":
-        if stage == "verify":
-            panel.verify_panel(cfg)
-        else:
-            panel.configure_panel(cfg)
         return
 
     if p == "hooks":

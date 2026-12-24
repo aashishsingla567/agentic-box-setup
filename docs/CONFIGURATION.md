@@ -66,7 +66,7 @@ Profiles:
 | --- | --- |
 | `minimal` | Base packages/Node plus Codex and T3 CLI |
 | `headless-heavy` | Base, selected CLI tools, runtime, heavy storage guidance; runtime service start permitted |
-| `desktop` | Adds desktop apps and Rig Panel; runtime service start permitted |
+| `desktop` | Adds desktop apps; runtime service start permitted |
 | `existing-machine` | Storage audit/timers only, heavy guidance, cleanup off |
 
 None enrolls SSH keys, enables unattended decryption, changes Headscale server policy or reinstalls the OS. To extend provisioning, update `devbox/config.py`, `config/defaults.json`, and the corresponding module under `devbox/` (plus `devbox/setup.py` dispatch). Add fixture tests in `tests/` and document OS/architecture prerequisites before claiming support.

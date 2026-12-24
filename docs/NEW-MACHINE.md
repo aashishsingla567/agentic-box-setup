@@ -88,7 +88,7 @@ The wizard asks for the target OS, a profile and an optional package list. Choos
 | --- | --- |
 | `minimal` | Base apt prerequisites, user-local Node, Codex and T3 CLI; no runtime services or storage timers |
 | `headless-heavy` | Base, Codex/Claude Code/OpenCode/T3/Tailscale CLIs, proxy/T3 runtime, heavy storage guidance and user timers; permits starting fresh services |
-| `desktop` | The default CLI selection plus T3 desktop app and Rig Panel; desktop assets for Cursor/Antigravity are installed only if those tools are also selected; permits starting fresh services |
+| `desktop` | The default CLI selection plus T3 desktop app; desktop assets for Cursor/Antigravity are installed only if those tools are also selected; permits starting fresh services |
 | `existing-machine` | Storage audit utility/timers only, heavy guidance, cleanup off |
 
 Startup orchestration and persistent power changes are deliberately absent from these initial profiles. The desktop profile inherits the balanced storage policy; set `storage.profile=heavy` explicitly if that is the desired workload.
