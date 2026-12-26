@@ -80,7 +80,7 @@ claude-cloud send <session-id> "message"
 claude-cloud wait <session-id>   # ends when the session stops working
 ```
 
-`wait` exits with 0 when the session is done, 3 when it waits for your permission, and 4 after `--timeout` seconds. After a `send`, add `--after` with the time of the message, because the session can still have its old status.
+`wait` exits with 0 when the session is done, 3 when it waits for your permission, and 4 after `--timeout` seconds. After a `send`, add `--after` with the time of the message, because the session can still have its old status. After the first check, `wait` goes on when a check fails, up to 5 times in a row.
 
 You answer a permission prompt on the session's page. Claude Code does not let a program answer it, and a message does not answer it. `send` warns you when a prompt is open.
 

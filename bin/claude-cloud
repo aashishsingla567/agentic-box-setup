@@ -35,6 +35,8 @@ TIMEOUT_SECONDS = 90
 MAX_PAGES = 200
 EXIT_NEEDS_PERSON = 3
 EXIT_TIMEOUT = 4
+# How many checks in a row may fail while `wait` runs.
+MAX_FAILED_CHECKS = 5
 
 
 def child_env():
@@ -208,9 +210,20 @@ def wait_for_session(args):
     """Ends when the session stops working. Exit 3: it waits for a person. Exit 4: time is up."""
     require_login()
     deadline = time.monotonic() + args.timeout
+    failures = None
     while True:
-        with Connection() as connection:
-            body = session_details(connection, args.session)
+        try:
+            with Connection() as connection:
+                body = session_details(connection, args.session)
+        except SystemExit as error:
+            # A failed first check means a wrong id or no access. Later ones are often a short network fault.
+            if failures is None or failures == MAX_FAILED_CHECKS or time.monotonic() >= deadline:
+                raise
+            failures += 1
+            print(f"{error} Trying again.", file=sys.stderr)
+            time.sleep(min(args.every, max(0, deadline - time.monotonic())))
+            continue
+        failures = 0
         session = body["session"]
         status = session.get("status") or "unknown"
         last = session.get("last_event_at")

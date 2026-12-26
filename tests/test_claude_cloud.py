@@ -40,6 +40,8 @@ for line in sys.stdin:
         if len(answers) > 1:
             answers.pop(0)
             (folder / "state.json").write_text(json.dumps(state))
+        if body.get("broken"):
+            sys.exit()
     response = {"subtype": "success", "request_id": message["request_id"], "response": body}
     print(json.dumps({"type": "control_response", "response": response}), flush=True)
 """
@@ -118,6 +120,19 @@ def test_wait_stops_at_a_permission_prompt(cloud):
     result = cloud({"s": [prompt("s")]}, "wait", "s", "--after", "2031-01-01T00:00:00Z")
     assert result.returncode == 3
     assert "waits for permission: CreateIssue" in result.stdout
+
+
+def test_wait_goes_on_after_failed_checks(cloud):
+    answers = [session("s", "running"), {"broken": True}, {"broken": True}, session("s", "idle")]
+    result = cloud({"s": answers}, "wait", "s", "--every", "1")
+    assert (result.returncode, result.stdout) == (0, "idle\t2030-01-01T10:00:00Z\n")
+    assert result.stderr.count("Trying again.") == 2
+
+
+def test_wait_ends_when_the_first_check_fails(cloud):
+    result = cloud({"s": [{"broken": True}]}, "wait", "s", "--every", "1")
+    assert result.returncode == 1
+    assert "before it answered get_cloud_session" in result.stderr
 
 
 def test_wait_gives_up(cloud):
