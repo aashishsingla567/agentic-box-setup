@@ -58,6 +58,7 @@ class UnifiedCliTests(unittest.TestCase):
             assert devbox_bin.is_symlink()
             assert devbox_bin.resolve() == (ROOT / "bin/devbox").resolve()
             assert (local_bin / "dev-storage").is_symlink()
+            assert (local_bin / "claude-cloud").resolve() == (ROOT / "bin/claude-cloud").resolve()
             assert not (local_bin / "heavy").is_symlink()
             assert "custom" in (local_bin / "heavy").read_text()
 

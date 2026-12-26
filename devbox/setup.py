@@ -63,8 +63,9 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
     tmp.replace(devbox_bin)
 
     if include_shims:
-        managed_targets = {target.resolve(), devbox_bin.resolve()}
-        for name in SHIM_NAMES:
+        cloud_bin = cfg_mod.ROOT / "bin/claude-cloud"
+        managed_targets = {target.resolve(), cloud_bin.resolve()}
+        for name, source in [*((name, devbox_bin) for name in SHIM_NAMES), ("claude-cloud", cloud_bin)]:
             link = local_bin / name
             if link.is_symlink():
                 if link.resolve() not in managed_targets:
@@ -73,7 +74,7 @@ def install_devbox_shims(home: Path | None = None, include_shims: bool = True) -
                 continue
             tmp_link = local_bin / f".{name}.new.{os.getpid()}"
             tmp_link.unlink(missing_ok=True)
-            tmp_link.symlink_to(devbox_bin)
+            tmp_link.symlink_to(source)
             tmp_link.replace(link)
     return devbox_bin
 

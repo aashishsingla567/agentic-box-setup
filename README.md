@@ -14,7 +14,7 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin`.
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin`, and `claude-cloud` in `~/.local/bin`.
 
 ## Daily Operations & Post-Reboot Resume
 
@@ -66,6 +66,25 @@ It is written in [Rattle](https://github.com/anthropics/rattle), a research prev
 sudo apt install bubblewrap gcc curl
 health/build.sh ~/.local/bin/devbox-health   # the first build downloads 112 MB
 ```
+
+## Claude Code cloud sessions
+
+`claude-cloud` lists, reads and messages Claude Code cloud sessions from a terminal. It also runs on macOS. It has its own sign-in, so it does not change your main Claude Code setup.
+
+```bash
+claude-cloud login               # once
+claude-cloud list
+claude-cloud pending             # what waits for you, and the page to answer it on
+claude-cloud read <session-id> --last 5
+claude-cloud send <session-id> "message"
+claude-cloud wait <session-id>   # ends when the session stops working
+```
+
+`wait` exits with 0 when the session is done, 3 when it waits for your permission, and 4 after `--timeout` seconds. After a `send`, add `--after` with the time of the message, because the session can still have its old status.
+
+You answer a permission prompt on the session's page. Claude Code does not let a program answer it, and a message does not answer it. `send` warns you when a prompt is open.
+
+Only `send` uses a documented Claude Code command. A Claude Code update may break the others.
 
 ## Subsystems
 

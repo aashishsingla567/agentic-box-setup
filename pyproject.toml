@@ -21,12 +21,12 @@ filterwarnings = ["error"]
 
 [tool.ruff]
 line-length = 120
-extend-include = ["bin/devbox"]
+extend-include = ["bin/devbox", "bin/claude-cloud"]
 
 [tool.ruff.lint]
 select = ["ARG", "B", "C4", "E", "F", "I", "PT", "PTH", "RET", "RUF", "SIM", "UP", "W"]
 
 [tool.pyright]
-include = ["bin/devbox", "devbox", "tests"]
+include = ["bin/devbox", "bin/claude-cloud", "devbox", "tests"]
 pythonVersion = "3.10"
 typeCheckingMode = "standard"
