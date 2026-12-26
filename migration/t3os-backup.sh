@@ -151,7 +151,9 @@ if [ -d "${HOME}/.t3" ]; then
   rm -rf "${SQLITE_SNAP_DIR}"
   mkdir -p "${SQLITE_SNAP_DIR}/t3-sqlite-consistent"
   if [ -f "${HOME}/.t3/userdata/statev2.sqlite" ]; then
-    sqlite3 "${HOME}/.t3/userdata/statev2.sqlite" ".backup '${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite'"
+    rm -f "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite"
+    sqlite3 "${HOME}/.t3/userdata/statev2.sqlite" \
+      "PRAGMA busy_timeout=10000; VACUUM INTO '${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite';"
     sqlite3 "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite" "PRAGMA quick_check;" | tee -a "${LOG_FILE}"
   fi
   tar_and_upload "03-t3-userdata.tar.zst" \
