@@ -39,3 +39,17 @@ jobs:
       - run: uv run pytest
       - run: git ls-files -z '*.sh' | xargs -0 shellcheck
       - run: ./install.sh --profile headless-heavy --plan --json > /dev/null
+
+  tailnet-renew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: tailnet-renew
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.5"
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck

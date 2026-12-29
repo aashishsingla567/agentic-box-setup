@@ -208,7 +208,9 @@ install_dev_runtimes() {
   # 5. GitHub CLI (gh)
   if ! command -v gh >/dev/null 2>&1; then
     log "Installing GitHub CLI (gh)..."
-    sudo apt-get update -qq && sudo apt-get install -y -qq gh || log "WARN: gh apt install failed"
+    if ! (sudo apt-get update -qq && sudo apt-get install -y -qq gh); then
+      log "WARN: gh apt install failed"
+    fi
   fi
 }
 
