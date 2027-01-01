@@ -2,7 +2,8 @@
 set -eu
 # Configure before enabling; the pool grows on demand and is not reserved RAM.
 /usr/sbin/modprobe lz4
-printf '%s\n' zsmalloc > /sys/module/zswap/parameters/zpool
+# Linux 6.14+/7.0 removed the zpool knob (zsmalloc is built-in/sole allocator).
+[ ! -e /sys/module/zswap/parameters/zpool ] || printf '%s\n' zsmalloc > /sys/module/zswap/parameters/zpool
 printf '%s\n' lz4 > /sys/module/zswap/parameters/compressor
 printf '%s\n' 20 > /sys/module/zswap/parameters/max_pool_percent
 printf '%s\n' Y > /sys/module/zswap/parameters/enabled
