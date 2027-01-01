@@ -79,7 +79,13 @@ def alert(event: str, session: str = "", cwd: str = "", dry_run: bool = False) -
         commands.append(["notify-send", "--app-name=T3 Code", "--urgency=critical", title, body])
     sound = Path("/usr/share/sounds/freedesktop/stereo/dialog-warning.oga")
     player = shutil.which("pw-play") or shutil.which("paplay")
-    if player and sound.exists():
+    runtime_dir = Path(env.get("XDG_RUNTIME_DIR", ""))
+    has_audio_sink = bool(
+        env.get("PULSE_SERVER")
+        or (runtime_dir / "pipewire-0").exists()
+        or (runtime_dir / "pulse" / "native").exists()
+    )
+    if player and sound.exists() and has_audio_sink:
         commands.append([player, str(sound)])
 
     has_timeout = bool(shutil.which("timeout"))
