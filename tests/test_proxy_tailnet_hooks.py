@@ -404,6 +404,47 @@ class ProxyUpdaterAndRankerTests(unittest.TestCase):
             status_log = (home / ".local/share/cli-proxy-api/update-status.txt").read_text()
             assert "rollback to 8.0.31 ok" in status_log
 
+    def test_wait_idle_fails_safe_when_ss_missing(self) -> None:
+        with patch.object(proxy.shutil, "which", return_value=None):
+            assert not proxy.wait_idle(port=8317, idle_seconds=2, max_wait=10, poll_interval=1)
+
+    def test_smoke_healthy_accepts_rate_limit_when_models_reachable(self) -> None:
+        rate_limited = subprocess.CompletedProcess(
+            ["claude"],
+            1,
+            stdout="",
+            stderr="API Error: Request rejected (429) · This request would exceed your account's rate limit.",
+        )
+        with (
+            patch.object(proxy.time, "sleep"),
+            patch.object(proxy, "_port_listening", return_value=True),
+            patch.object(proxy.shutil, "which", return_value="/usr/bin/claude"),
+            patch.object(
+                proxy.subprocess,
+                "run",
+                side_effect=[subprocess.CompletedProcess(["systemctl"], 0), rate_limited],
+            ),
+            patch.object(proxy, "_models_endpoint_healthy", return_value=(True, "45 models")),
+        ):
+            ok, detail = proxy._smoke_healthy("cli-proxy-api.service", 8317, "claude-haiku-5-5", poll_sleep=0)
+            assert ok
+            assert "rate-limited" in detail
+
+        with (
+            patch.object(proxy.time, "sleep"),
+            patch.object(proxy, "_port_listening", return_value=True),
+            patch.object(proxy.shutil, "which", return_value="/usr/bin/claude"),
+            patch.object(
+                proxy.subprocess,
+                "run",
+                side_effect=[subprocess.CompletedProcess(["systemctl"], 0), rate_limited],
+            ),
+            patch.object(proxy, "_models_endpoint_healthy", return_value=(False, "/v1/models failed: refused")),
+        ):
+            ok, detail = proxy._smoke_healthy("cli-proxy-api.service", 8317, "claude-haiku-5-5", poll_sleep=0)
+            assert not ok
+            assert "refused" in detail
+
     def test_wait_idle_parses_ss_traffic_bytes(self) -> None:
         ss_outputs = [
             "ESTAB 0 0 127.0.0.1:8317 127.0.0.1:50000 bytes_sent:100 bytes_received:200",

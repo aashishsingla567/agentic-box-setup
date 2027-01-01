@@ -275,6 +275,7 @@ def configure_proxy(cfg: dict) -> None:
         settings["management"] = {"allow-remote": False, "secret-key": mgmt_secret}
 
         # CLIProxyAPI hashes plaintext management.secret-key to bcrypt in config.yaml on startup.
+        config_unchanged = False
         stamp = config_path.with_name(config_path.name + ".agentic-sha256")
         if config_path.is_file() and not config_path.is_symlink() and stamp.is_file():
             try:
@@ -291,11 +292,16 @@ def configure_proxy(cfg: dict) -> None:
             ):
                 settings["management"]["secret-key"] = existing_doc["management"]["secret-key"]
                 if existing_doc == settings:
-                    return
-                stamp.write_text(hashlib.sha256(existing_bytes).hexdigest() + "\n")
+                    config_unchanged = True
+                else:
+                    stamp.write_text(hashlib.sha256(existing_bytes).hexdigest() + "\n")
 
-    # JSON is a YAML subset; keeping a managed subset avoids rewriting unknown YAML.
-    managed_write(config_path, (json.dumps(settings, indent=2) + "\n").encode())
+    else:
+        config_unchanged = False
+
+    if not config_unchanged:
+        # JSON is a YAML subset; keeping a managed subset avoids rewriting unknown YAML.
+        managed_write(config_path, (json.dumps(settings, indent=2) + "\n").encode())
     unit = (
         "[Unit]\n"
         "Description=CLIProxyAPI local provider gateway\n"
@@ -529,7 +535,13 @@ def wait_idle(
     max_wait: int = 21600,
     poll_interval: int = 10,
 ) -> bool:
-    """Wait until no TCP byte movement is observed on ``port`` for ``idle_seconds``."""
+    """Wait until no TCP byte movement is observed on ``port`` for ``idle_seconds``.
+
+    Fails safe (returns False) if ``ss`` is unavailable so an active proxy is never
+    restarted solely because traffic could not be measured.
+    """
+    if not shutil.which("ss"):
+        return False
     waited = 0
     quiet = 0
     before = traffic_bytes(port)
@@ -563,6 +575,35 @@ def _port_listening(port: int) -> bool:
         return False
 
 
+def _is_rate_limited_smoke_output(text: str) -> bool:
+    lower = text.lower()
+    return any(
+        token in lower
+        for token in (
+            "(429)",
+            "rate_limit_error",
+            "exceed your account's rate limit",
+            "are cooling down",
+        )
+    )
+
+
+def _models_endpoint_healthy(port: int) -> tuple[bool, str]:
+    key = proxy_key(Path.home(), os.environ)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            if resp.status != 200:
+                return False, f"/v1/models returned HTTP {resp.status}"
+            payload = json.load(resp)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                return False, "/v1/models returned unexpected payload"
+            return True, f"{len(payload['data'])} models"
+    except (OSError, ValueError, urllib.error.URLError) as exc:
+        return False, f"/v1/models failed: {exc}"
+
+
 def _smoke_healthy(unit: str, port: int, smoke_model: str, poll_sleep: float = 3.0) -> tuple[bool, str]:
     for _ in range(6):
         time.sleep(poll_sleep)
@@ -589,9 +630,15 @@ def _smoke_healthy(unit: str, port: int, smoke_model: str, poll_sleep: float = 3
                 timeout=120,
                 check=False,
             )
-            lines = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
+            combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
+            lines = combined.splitlines()
             last = lines[-1] if lines else ""
             if proc.returncode != 0 or "ok" not in last.lower():
+                if _is_rate_limited_smoke_output(combined):
+                    models_ok, models_detail = _models_endpoint_healthy(port)
+                    if models_ok:
+                        return True, f"ok (smoke model rate-limited; /v1/models reachable: {models_detail})"
+                    return False, f"smoke rate-limited and {models_detail}"
                 return False, f"smoke failed: {last}"
         except (OSError, subprocess.TimeoutExpired) as exc:
             return False, f"smoke failed: {exc}"

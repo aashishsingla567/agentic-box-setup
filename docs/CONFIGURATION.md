@@ -39,6 +39,9 @@ Resolution: defaults, optional `--profile`, repeatable `--config` files, repeata
 | `storage.cleanup` | Default false. Selected audit setup explicitly updates the utility's cleanup switch. True permits only its allowlisted expired caches/logs, subject to busy checks. |
 | `storage.memory_zswap` | Opt-in compressed swap cache (`dev-memory-setup.service`) installed during `storage.system` |
 | `storage.budgets_gib` | Overrides to selected allocation envelopes; omitted categories keep adaptive defaults. See `devbox storage status`. These are warnings, not deletion quotas. |
+| `storage.t3_worktree_warning_gib` | In `~/.config/dev-storage/config.json`: warn when T3 worktrees exceed this size in GiB (default `10`). |
+| `storage.t3_backup_warning_gib` | In `~/.config/dev-storage/config.json`: warn when T3 backups exceed this size in GiB (default `1`). |
+| `storage.encrypted_backing_root` | In `~/.config/dev-storage/config.json`: legacy eCryptfs backing root path, or `null` after switching to plain ext4. |
 | `storage.agent_limits.cpu_quota_percent` | Aggregate native T3 agent slice CPU quota; zero computes `(online CPU threads − 1) × 100`, minimum 100 |
 | `storage.agent_limits.cpu_weight`, `io_weight` | Native T3 agent slice fairness, defaults 80; range 1–10000. Memory limits remain T3-managed. |
 | `sleepless.mode` | `unchanged`, `always-on`, `normal`; power changes require selecting `sleepless.power` |
@@ -69,4 +72,12 @@ Profiles:
 | `desktop` | Adds desktop apps; runtime service start permitted |
 | `existing-machine` | Storage audit/timers only, heavy guidance, cleanup off |
 
-None enrolls SSH keys, enables unattended decryption, changes Headscale server policy or reinstalls the OS. To extend provisioning, update `devbox/config.py`, `config/defaults.json`, and the corresponding module under `devbox/` (plus `devbox/setup.py` dispatch). Add fixture tests in `tests/` and document OS/architecture prerequisites before claiming support.
+None enrolls SSH keys, enables unattended decryption, changes Headscale server policy or reinstalls the OS.
+
+### Optional host notes
+
+- **Playwright IPv4 preload:** `assets/tools/pw-ipv4.cjs` can be passed via `NODE_OPTIONS="--require /path/to/pw-ipv4.cjs"` when IPv6 routing breaks Playwright downloads (`microsoft/playwright#42769`) or Google serves IPv6 403 responses.
+- **Docker + `ufw`:** `ufw` does not filter Docker-published container ports. If you enable Docker on a devbox, add an explicit `nftables` `forward` policy or bind published ports to `127.0.0.1` / `tailscale0`.
+- **Installer checksums:** `assets/tools/common.sh` provides `verify_sha256` (optional `EXPECTED_SHA256` override). `assets/tools/t3code.sh` verifies GitHub release `digest` checksums when present; dynamic vendor bootstrap scripts (`claude.ai/install.sh`, `opencode.ai/install`, etc.) do not publish fixed checksums.
+
+To extend provisioning, update `devbox/config.py`, `config/defaults.json`, and the corresponding module under `devbox/` (plus `devbox/setup.py` dispatch). Add fixture tests in `tests/` and document OS/architecture prerequisites before claiming support.

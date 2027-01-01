@@ -114,6 +114,7 @@ class UnifiedCliTests(unittest.TestCase):
         buf = io.StringIO()
         with (
             patch.object(health, "collect_status", return_value=fake_summary),
+            patch.object(health, "_doctor_extra_checks", return_value=[]),
             patch.object(health.shutil, "which", return_value="/usr/bin/t3"),
             patch.object(health.subprocess, "run", side_effect=fake_run),
             patch.object(sys, "stdout", buf),
@@ -220,6 +221,36 @@ class UnifiedCliTests(unittest.TestCase):
                 summary = health.collect_status()
             assert summary["overall"] == "ready"
             assert summary["storage"]["warnings"]
+
+    def test_doctor_extra_check_helpers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            pack_dir = home / "t3code/.git/objects/pack"
+            pack_dir.mkdir(parents=True)
+            pack = pack_dir / "tmp_pack_deadbeef"
+            pack.write_bytes(b"x" * 64)
+            rows = health._check_git_tmp_packs(home, warn_bytes=32)
+            assert len(rows) == 1
+            assert rows[0][0] == "warn"
+            assert "tmp_pack_deadbeef" in rows[0][2]
+
+        with patch.object(
+            health.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "Memory cgroup out of memory: Killed process 123\n", ""),
+        ):
+            oom_rows = health._check_recent_oom_kills()
+            assert len(oom_rows) == 1
+            assert "2 OOM kill(s)" in oom_rows[0][2]
+
+        with patch.object(
+            health.subprocess,
+            "run",
+            return_value=subprocess.CompletedProcess([], 0, "uv delta ", ""),
+        ):
+            path_rows = health._check_clean_shell_path(Path(temp))
+            assert len(path_rows) == 1
+            assert "uv, delta" in path_rows[0][2]
 
 
 if __name__ == "__main__":

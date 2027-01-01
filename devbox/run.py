@@ -274,6 +274,14 @@ def set_persistent_awake(enabled: bool) -> None:
         print("The machine will stay awake, also with the lid closed. This starts with the next reboot.")
     else:
         _run(*prefix, "rm", "-f", str(SLEEPLESS_CONF_DEST))
+        for schema, key, _value in GSETTINGS_KEYS:
+            with contextlib.suppress(OSError):
+                subprocess.run(
+                    [GSETTINGS_BIN, "reset", schema, key],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
         print("The machine will use its normal sleep settings. This starts with the next reboot.")
 
 

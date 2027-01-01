@@ -306,16 +306,18 @@ fn number(columns: &[&str], index: usize) -> Option<u64> {
 
 /// The board powers off at 100 degrees.
 fn heat(output: &Output) -> Report {
-    let mut hottest = 0;
+    let mut hottest: Option<u32> = None;
     for word in words(&output.text) {
         if let Ok(thousandths) = word.parse::<u32>() {
-            if thousandths / 1000 > hottest {
-                hottest = thousandths / 1000;
-            }
+            let temp = thousandths / 1000;
+            hottest = Some(hottest.map_or(temp, |cur| cur.max(temp)));
         }
     }
-    let detail = format!("{hottest} C");
-    if hottest >= 95 { warn(detail) } else { ok(detail) }
+    match hottest {
+        None => warn("no thermal sensor readings".to_string()),
+        Some(temp) if temp >= 95 => warn(format!("{temp} C")),
+        Some(temp) => ok(format!("{temp} C")),
+    }
 }
 
 fn power(output: &Output) -> Report {

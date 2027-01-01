@@ -814,7 +814,19 @@ def check(cfg: dict) -> dict:
     if audit_path.exists():
         audit = json.loads(audit_path.read_text())
         allocations = audit.get("categories", {})
+        budget_aliases = {
+            "personal-downloads": "personal-files-and-downloads",
+            "personal-files": "personal-files-and-downloads",
+            "system-logs": "system-logs-and-caches",
+            "system-caches": "system-logs-and-caches",
+            "encrypted-home-backing": "encrypted-overhead-and-other",
+            "other-home-files": "encrypted-overhead-and-other",
+        }
+        grouped_allocations: dict[str, int] = {}
         for name, allocated in allocations.items():
+            key = name if name in cfg["budgets_gib"] else budget_aliases.get(name, name)
+            grouped_allocations[key] = grouped_allocations.get(key, 0) + allocated
+        for name, allocated in grouped_allocations.items():
             budget = cfg["budgets_gib"].get(name)
             if budget is not None and allocated > budget * GIB:
                 warnings.append(f"{name.replace('-', ' ')}: {size(allocated)}, over the {budget} GiB budget")

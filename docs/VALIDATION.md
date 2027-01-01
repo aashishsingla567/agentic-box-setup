@@ -25,3 +25,12 @@ This extension was not applied to the live machine. Its previously installed sta
 On 2026-10-27 the user confirmed that the second MacBook SSH command using the existing key succeeded. A subsequent read-only check confirmed valid sshd configuration, the root-owned authorization file ahead of home-based keys, enabled/active SSH and startup services, and healthy local applications/tunnel edge. This connection was made while home was already unlocked; pre-login or locked-home access remains a separate boot test.
 
 Not measured: a fresh OS install, aarch64 hardware deployment, OS-encrypted LUKS boot, a public-key connection from a second device before desktop login, logout persistence across a real remote session, or a controlled reboot. The three-minute SSH and five-minute post-unlock readiness targets require those acceptance measurements. No partitioning, OS replacement, TPM enrollment, key migration, remote identity reset or reboot was performed.
+
+## 2027-01-01 Follow-up Validation
+
+Checked on the live Linux Mint 21.3 devbox (`6.8.0-124-generic`, `6.8.0-163-generic` staged for reboot) after plain ext4 switch, Wave 1 cleanup, and `t3os`-inspired ports:
+
+- Unit tests: `python3 -m unittest discover -s tests -q` (run after Wave 2 edits; covers `429` smoke-test handling, `gsettings reset`, `wait_idle()` missing-`ss` guard, `startup_install.py` redacted error formatting, and `devbox doctor` extra checks).
+- Shell syntax: `bash -n` on `migration/t3os-backup.sh`, `migration/t3os-restore.sh`, `assets/tools/common.sh`, and `assets/tools/t3code.sh`.
+- Live machine checks: HTTPS apt mirrors (`ftp.iitm.ac.in`, `security.ubuntu.com`) returned HTTP `200` and passed `apt-get update`; `env -i` verified `zsh -c`, `zsh -lc`, `zsh -ic`, and `bash -ic` resolve agent CLIs (`uv`, `delta`, `fd`, `rg`, `just`, `bun`); `0` failed system/user units.
+- Still unmeasured: reboot into `6.8.0-163-generic`, `systemd-tmpfiles-setup.service` timing after reboot, and `t3os-restore.sh` end-to-end run against a disposable target.

@@ -518,12 +518,22 @@ def main(argv=None):
         os.close(lock)
 
 
+def _safe_error_summary(exc: BaseException) -> str:
+    """Format a non-secret error summary without leaking keys or tokens."""
+    text = re.sub(r"(?i)(token|key|secret|password)=\S+", r"\1=<redacted>", str(exc))
+    text = re.sub(r"\bsk-[A-Za-z0-9._-]{8,}\b", "<redacted>", text)
+    first_line = text.strip().splitlines()[0] if text.strip() else ""
+    if len(first_line) > 200:
+        first_line = first_line[:197] + "..."
+    return f"{type(exc).__name__}: {first_line}" if first_line else type(exc).__name__
+
+
 if __name__ == "__main__":
     try:
         main()
-    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError):
+    except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         print(
-            "Startup installation/rollback failed. "
+            f"Startup installation/rollback failed ({_safe_error_summary(exc)}). "
             "Review prerequisites and the private backup manifest; no secrets are printed.",
             file=sys.stderr,
         )

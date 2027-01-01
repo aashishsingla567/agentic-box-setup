@@ -262,6 +262,7 @@ download_and_verify() {
   actual_sha="$(sha256sum "${dest}" | awk '{print $1}')"
   if [ "${actual_sha}" != "${expected_sha}" ]; then
     log "ERROR: SHA256 mismatch for ${name}! expected=${expected_sha} actual=${actual_sha}"
+    rm -f "${dest}"
     return 2
   fi
   log "VERIFIED ${name}"
@@ -339,8 +340,13 @@ sudo mkdir -p "/srv/${CURRENT_USER}"
 sudo chown "${CURRENT_USER}:${CURRENT_GROUP}" "/srv/${CURRENT_USER}"
 
 for name in "${ARCHIVES[@]}"; do
-  if ! download_and_verify "${name}"; then
+  dl_rc=0
+  download_and_verify "${name}" || dl_rc=$?
+  if [ "${dl_rc}" -eq 1 ]; then
     continue
+  elif [ "${dl_rc}" -ne 0 ]; then
+    log "ERROR: Aborting restore because ${name} failed verification (rc=${dl_rc})." >&2
+    exit "${dl_rc}"
   fi
 
   case "${name}" in
@@ -370,7 +376,11 @@ for name in "${ARCHIVES[@]}"; do
           sudo mv "${item}" "/${base}"
           sudo chown -R "${CURRENT_USER}:${CURRENT_GROUP}" "/${base}"
         else
-          cp -a "${item}" "${HOME}/${base}"
+          if [ -d "${item}" ] && [ -d "${HOME}/${base}" ]; then
+            cp -a "${item}/." "${HOME}/${base}/"
+          else
+            cp -a "${item}" "${HOME}/${base}"
+          fi
         fi
       done
       shopt -u dotglob nullglob

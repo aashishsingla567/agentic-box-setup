@@ -273,7 +273,13 @@ class AwakeAndSleeplessTests(unittest.TestCase):
         calls.clear()
         with patch.object(m.os, "geteuid", return_value=1000), patch.object(m.subprocess, "run", side_effect=fake_run):
             assert m.awake_cli(["--off"]) == 0
-        assert calls == [["sudo", "rm", "-f", str(m.SLEEPLESS_CONF_DEST)]]
+        assert calls == [
+            ["sudo", "rm", "-f", str(m.SLEEPLESS_CONF_DEST)],
+            *[
+                ["/usr/bin/gsettings", "reset", schema, key]
+                for schema, key, _value in m.GSETTINGS_KEYS
+            ],
+        ]
 
     def test_configure_and_verify_sleepless(self):
         with tempfile.TemporaryDirectory() as home:

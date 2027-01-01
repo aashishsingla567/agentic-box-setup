@@ -359,7 +359,140 @@ def _problems(summary: dict) -> list[tuple[str, str, str]]:
         rows.append(("FAIL", "services", f"{unit} failed. Run: {fix}"))
     rows += [("warn", "machine", warning) for warning in summary["storage"]["warnings"]]
     if summary["zswap_enabled"] is False:
-        rows.append(("warn", "machine", "zswap is off, so running out of memory is slower"))
+        rows.append(("warn", "machine", "zswap is off (optional), so running out of memory may be slower"))
+    return rows
+
+
+def _check_git_tmp_packs(home: Path, warn_bytes: int = 100 * 1024**2) -> list[tuple[str, str, str]]:
+    """Report large leftover .git/objects/pack/tmp_pack_* files (inspired by t3os-doctor)."""
+    roots = [p for p in (home / "t3code", home / "Development", Path("/srv") / home.name) if p.is_dir()]
+    found: list[tuple[int, Path]] = []
+    skip_dirs = {"node_modules", ".pnpm-store", "pnpm-store", ".venv", ".next", ".turbo", "target"}
+    for root in roots:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in skip_dirs]
+            if dirpath.endswith(os.sep + ".git" + os.sep + "objects" + os.sep + "pack"):
+                for name in filenames:
+                    if not name.startswith("tmp_pack_"):
+                        continue
+                    pack = Path(dirpath) / name
+                    try:
+                        sz = pack.stat().st_size
+                    except OSError:
+                        continue
+                    if sz >= warn_bytes:
+                        found.append((sz, pack))
+    if not found:
+        return []
+    total = sum(sz for sz, _ in found)
+    level = "FAIL" if total >= 50 * 1024**3 else "warn"
+    biggest = max(found, key=lambda item: item[0])[1]
+    return [
+        (
+            level,
+            "machine",
+            f"{len(found)} leftover git tmp_pack file(s), {storage.size(total)} (largest: {biggest})",
+        )
+    ]
+
+
+def _check_dimm_vs_memtotal() -> list[tuple[str, str, str]]:
+    """Compare DIMM size from dmidecode -t 17 against /proc/meminfo MemTotal."""
+    try:
+        proc = subprocess.run(
+            ["sudo", "-n", "dmidecode", "-t", "17"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if proc.returncode != 0:
+            return []
+        installed_gb = 0.0
+        for line in (proc.stdout or "").splitlines():
+            m = re.match(r"^\s*Size:\s*(\d+)\s*(GB|MB|GiB|MiB)\b", line, re.IGNORECASE)
+            if not m:
+                continue
+            val = int(m.group(1))
+            unit = m.group(2).lower()
+            installed_gb += val / 1024.0 if unit in ("mb", "mib") else float(val)
+        if installed_gb <= 0:
+            return []
+        meminfo = Path("/proc/meminfo").read_text()
+        mm = re.search(r"^MemTotal:\s*(\d+)\s*kB", meminfo, re.MULTILINE)
+        if not mm:
+            return []
+        memtotal_gb = int(mm.group(1)) / (1024.0 * 1024.0)
+        if memtotal_gb < installed_gb * 0.85:
+            return [
+                (
+                    "warn",
+                    "machine",
+                    f"RAM mismatch: {installed_gb:.0f} GiB installed, Linux sees {memtotal_gb:.1f} GiB",
+                )
+            ]
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return []
+    return []
+
+
+def _check_recent_oom_kills() -> list[tuple[str, str, str]]:
+    """Surface kernel or systemd-oomd kills over the last 30 days."""
+    kills = 0
+    for cmd, needle in (
+        (["journalctl", "-k", "--since", "-30d", "--no-pager", "-q", "-o", "cat"], "out of memory: killed"),
+        (["journalctl", "-u", "systemd-oomd", "--since", "-30d", "--no-pager", "-q", "-o", "cat"], "killed"),
+    ):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=10, check=False)
+            if proc.returncode == 0:
+                lower = (proc.stdout or "").lower()
+                kills += lower.count(needle)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    if kills > 0:
+        return [
+            (
+                "warn",
+                "machine",
+                f"{kills} OOM kill(s) in the last 30 days. Check: journalctl -k --since -30d | grep -i oom-kill",
+            )
+        ]
+    return []
+
+
+def _check_clean_shell_path(home: Path) -> list[tuple[str, str, str]]:
+    """Probe a clean non-interactive shell PATH (matching SSH) for key agent CLIs."""
+    shell = os.environ.get("SHELL", "/bin/sh")
+    if not shutil.which(shell):
+        shell = "/bin/sh"
+    tools = ("rg", "fd", "jq", "uv", "delta", "bun")
+    env = {"HOME": str(home), "USER": home.name, "LOGNAME": home.name, "TERM": "dumb"}
+    probe = "for t in " + " ".join(tools) + '; do command -v "$t" >/dev/null 2>&1 || printf "%s " "$t"; done'
+    try:
+        proc = subprocess.run([shell, "-c", probe], env=env, capture_output=True, text=True, timeout=5, check=False)
+        missing = (proc.stdout or "").split()
+        if missing:
+            return [
+                (
+                    "warn",
+                    "machine",
+                    f"clean {Path(shell).name} PATH misses: {', '.join(missing)}",
+                )
+            ]
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return []
+
+
+def _doctor_extra_checks(home: Path | None = None) -> list[tuple[str, str, str]]:
+    """Run deeper t3os-doctor-inspired diagnostics during `devbox doctor`."""
+    target_home = home or Path.home()
+    rows: list[tuple[str, str, str]] = []
+    rows.extend(_check_git_tmp_packs(target_home))
+    rows.extend(_check_dimm_vs_memtotal())
+    rows.extend(_check_recent_oom_kills())
+    rows.extend(_check_clean_shell_path(target_home))
     return rows
 
 
@@ -408,6 +541,7 @@ def doctor_cli(argv: list[str] | None = None) -> int:
     summary = collect_status(proxy_port=args.proxy_port, t3_port=args.t3_port)
     rows = [row for row in (_check_row(name, check) for name, check in summary["checks"].items()) if row[0] != "ok"]
     rows += _problems(summary)
+    rows += _doctor_extra_checks()
     actions: list[str] = []
 
     if args.fix:

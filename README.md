@@ -14,7 +14,7 @@ cd agentic-box-setup
 ./install.sh --config machine.local.json --apply
 ```
 
-Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin` and `/usr/local/bin`, and `claude-cloud` in `~/.local/bin`.
+Once applied, `devbox` (plus compatibility shims `agentic-startup`, `dev-storage`, `agentic-health`, `sleepless`, `heavy`, `devbox-run`, `agentic-alert`) is installed in `~/.local/bin`, `/usr/local/bin/agentic-startup` is installed as the pre-unlock wrapper, and `claude-cloud` is installed in `~/.local/bin`.
 
 ## Daily Operations & Post-Reboot Resume
 

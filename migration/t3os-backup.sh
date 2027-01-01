@@ -6,12 +6,16 @@
 #
 # Modes:
 #   (default)    Resumable full backup (skips archives already uploaded & recorded in SHA256SUMS)
-#   --delta      Pre-wipe final freeze: briefly stops t3code.service, force-refreshes 01, 02, 03, restarts t3code
-#   --delta-all  Pre-wipe full refresh: briefly stops t3code.service, force-refreshes 01-06 + 08, restarts t3code
+#   --delta      Pre-wipe final freeze: requires --remote pointing to an existing full backup folder;
+#                briefly pauses t3code.service to snapshot statev2.sqlite, restarts t3code before upload,
+#                and force-refreshes 01, 02, 03
+#   --delta-all  Pre-wipe full refresh: briefly pauses t3code.service for snapshot, restarts before upload,
+#                and force-refreshes 01-06 + 08
 set -euo pipefail
 
 BACKUP_DATE="$(date '+%Y-%m-%d')"
 REMOTE_DIR="gdrive:devbox-migration-${BACKUP_DATE}"
+REMOTE_EXPLICIT=0
 STAGE_DIR="${HOME}/.cache/devbox-backup-staging"
 MODE="full"
 
@@ -19,6 +23,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --remote)
       REMOTE_DIR="${2:-}"
+      REMOTE_EXPLICIT=1
       shift 2
       ;;
     --stage-dir)
@@ -43,6 +48,12 @@ while [ $# -gt 0 ]; do
       ;;
   esac
 done
+
+if [ "${MODE}" = "delta" ] && [ "${REMOTE_EXPLICIT}" -ne 1 ]; then
+  echo "Error: --delta only refreshes 01-03 and requires --remote pointing to an existing full backup folder." >&2
+  echo "Example: $0 --remote gdrive:devbox-migration-2026-12-26 --delta" >&2
+  exit 1
+fi
 
 CURRENT_USER="$(id -un)"
 STATE_DIR="${STAGE_DIR}/state"
@@ -89,21 +100,10 @@ COMMON_EXCLUDES=(
   --exclude='*/GraphiteDawnCache'
 )
 
-tar_and_upload() {
+build_archive() {
   local name="$1"
-  local force="${FORCE_REBUILD:-0}"
   shift
   local archive="${STAGE_DIR}/${name}"
-
-  if [ "${force}" -ne 1 ] && grep -q "  ${name}\$" "${SUMS_FILE}" 2>/dev/null; then
-    local remote_size
-    remote_size="$(rclone size "${REMOTE_DIR}/${name}" --json 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)"
-    if [ "${remote_size}" -gt 0 ]; then
-      log "SKIP ${name} (already uploaded & recorded, ${remote_size} bytes)"
-      return 0
-    fi
-  fi
-
   log "=== BUILDING ${name} ==="
   rm -f "${archive}"
 
@@ -124,11 +124,20 @@ tar_and_upload() {
     return 1
   fi
 
-  local size_bytes size_human sha rsize
+  local size_bytes size_human sha
   size_bytes="$(stat -c '%s' "${archive}")"
   size_human="$(numfmt --to=iec-i --suffix=B "${size_bytes}")"
   sha="$(sha256sum "${archive}" | awk '{print $1}')"
   log "BUILT ${name} (${size_human}) sha256=${sha}"
+}
+
+upload_archive() {
+  local name="$1"
+  local archive="${STAGE_DIR}/${name}"
+  local size_bytes size_human sha rsize
+  size_bytes="$(stat -c '%s' "${archive}")"
+  size_human="$(numfmt --to=iec-i --suffix=B "${size_bytes}")"
+  sha="$(sha256sum "${archive}" | awk '{print $1}')"
 
   rclone copyto "${archive}" "${REMOTE_DIR}/${name}" \
     --drive-chunk-size 128M \
@@ -149,6 +158,30 @@ tar_and_upload() {
   mv "${SUMS_FILE}.tmp" "${SUMS_FILE}"
   rm -f "${archive}"
   log "DONE ${name} (${size_human}, verified remote size ${rsize} bytes)"
+}
+
+should_skip_archive() {
+  local name="$1"
+  local force="${FORCE_REBUILD:-0}"
+  if [ "${force}" -ne 1 ] && grep -q "  ${name}\$" "${SUMS_FILE}" 2>/dev/null; then
+    local remote_size
+    remote_size="$(rclone size "${REMOTE_DIR}/${name}" --json 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("bytes",0))' 2>/dev/null || echo 0)"
+    if [ "${remote_size}" -gt 0 ]; then
+      log "SKIP ${name} (already uploaded & recorded, ${remote_size} bytes)"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+tar_and_upload() {
+  local name="$1"
+  shift
+  if should_skip_archive "${name}"; then
+    return 0
+  fi
+  build_archive "${name}" "$@"
+  upload_archive "${name}"
 }
 
 # Detect Tailscale control URL (stored only in private Drive MANIFEST.txt, never in git)
@@ -173,21 +206,56 @@ fi
   echo "TailscaleControlURL: ${TAILSCALE_CONTROL_URL:-default}"
 } > "${MANIFEST_FILE}"
 
-# In delta modes, pull existing SHA256SUMS from Drive first and briefly freeze T3 Code
+# In delta modes, pull existing SHA256SUMS from Drive first and check that base backup exists for --delta
 if [ "${MODE}" = "delta" ] || [ "${MODE}" = "delta-all" ]; then
-  rclone copyto "${REMOTE_DIR}/SHA256SUMS" "${SUMS_FILE}" 2>/dev/null || true
-  if systemctl --user is-active --quiet t3code.service 2>/dev/null; then
-    log "Pausing t3code.service for clean pre-wipe snapshot..."
-    systemctl --user stop t3code.service
-    T3_WAS_ACTIVE=1
+  if [ "${MODE}" = "delta" ]; then
+    REMOTE_LIST="$(rclone lsf "${REMOTE_DIR}" 2>/dev/null || true)"
+    if [ -z "${REMOTE_LIST}" ] || ! printf '%s\n' "${REMOTE_LIST}" | grep -q '^04-development-and-projects\.tar\.zst$'; then
+      echo "Error: ${REMOTE_DIR} does not look like an existing full backup (missing 04-development-and-projects.tar.zst)." >&2
+      echo "Use full mode or --delta-all for a new folder." >&2
+      exit 1
+    fi
   fi
+  rclone copyto "${REMOTE_DIR}/SHA256SUMS" "${SUMS_FILE}" 2>/dev/null || true
   FORCE_REBUILD=1
 fi
 
 rclone mkdir "${REMOTE_DIR}"
 
+# Build 03 locally during a brief T3 pause so uploads never hold T3 down.
+NEED_UPLOAD_03=0
+if [ -d "${HOME}/.t3" ] && ! should_skip_archive "03-t3-userdata.tar.zst"; then
+  NEED_UPLOAD_03=1
+  if [ "${MODE}" = "delta" ] || [ "${MODE}" = "delta-all" ]; then
+    if systemctl --user is-active --quiet t3code.service 2>/dev/null; then
+      log "Pausing t3code.service briefly for consistent SQLite snapshot..."
+      systemctl --user stop t3code.service
+      T3_WAS_ACTIVE=1
+    fi
+  fi
+  SQLITE_SNAP_DIR="${STAGE_DIR}/t3-sqlite-snap"
+  rm -rf "${SQLITE_SNAP_DIR}"
+  mkdir -p "${SQLITE_SNAP_DIR}/t3-sqlite-consistent"
+  if [ -f "${HOME}/.t3/userdata/statev2.sqlite" ]; then
+    rm -f "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite"
+    sqlite3 "${HOME}/.t3/userdata/statev2.sqlite" \
+      "PRAGMA busy_timeout=10000; VACUUM INTO '${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite';"
+    sqlite3 "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite" "PRAGMA quick_check;" | tee -a "${LOG_FILE}"
+  fi
+  build_archive "03-t3-userdata.tar.zst" \
+    --exclude='.t3/caches' \
+    --exclude='.t3/userdata/statev2.sqlite' \
+    --exclude='.t3/userdata/statev2.sqlite-wal' \
+    --exclude='.t3/userdata/statev2.sqlite-shm' \
+    -C "${HOME}" .t3 \
+    -C "${SQLITE_SNAP_DIR}" t3-sqlite-consistent/statev2.sqlite
+  rm -rf "${SQLITE_SNAP_DIR}"
+  # Restart T3 Code immediately after local snapshot/archive build, before uploading.
+  cleanup
+fi
+
 EXISTING_01=()
-for p in .ssh .gnupg .aws .config/gh .config/rclone .config/cli-proxy-api .local/share/cli-proxy-api .local/share/tailnet-renew cli-proxy-login-all.sh .npmrc .yarnrc .gitconfig .docker .pki; do
+for p in .ssh .gnupg .aws .config/gh .config/rclone .config/cli-proxy-api .config/environment.d/cliproxy.conf .config/tailnet-renew .local/share/cli-proxy-api .local/share/tailnet-renew cli-proxy-login-all.sh .npmrc .yarnrc .gitconfig .docker .pki; do
   [ -e "${HOME}/${p}" ] && EXISTING_01+=("${p}")
 done
 [ "${#EXISTING_01[@]}" -gt 0 ] && tar_and_upload "01-credentials-and-auth.tar.zst" -C "${HOME}" "${EXISTING_01[@]}"
@@ -198,28 +266,9 @@ for p in .agents .claude .claude.json .codex .gemini .cursor .opencode .config/t
 done
 [ "${#EXISTING_02[@]}" -gt 0 ] && tar_and_upload "02-agent-configs-and-skills.tar.zst" "${COMMON_EXCLUDES[@]}" -C "${HOME}" "${EXISTING_02[@]}"
 
-if [ -d "${HOME}/.t3" ]; then
-  SQLITE_SNAP_DIR="${STAGE_DIR}/t3-sqlite-snap"
-  rm -rf "${SQLITE_SNAP_DIR}"
-  mkdir -p "${SQLITE_SNAP_DIR}/t3-sqlite-consistent"
-  if [ -f "${HOME}/.t3/userdata/statev2.sqlite" ]; then
-    rm -f "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite"
-    sqlite3 "${HOME}/.t3/userdata/statev2.sqlite" \
-      "PRAGMA busy_timeout=10000; VACUUM INTO '${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite';"
-    sqlite3 "${SQLITE_SNAP_DIR}/t3-sqlite-consistent/statev2.sqlite" "PRAGMA quick_check;" | tee -a "${LOG_FILE}"
-  fi
-  tar_and_upload "03-t3-userdata.tar.zst" \
-    --exclude='.t3/caches' \
-    --exclude='.t3/userdata/statev2.sqlite' \
-    --exclude='.t3/userdata/statev2.sqlite-wal' \
-    --exclude='.t3/userdata/statev2.sqlite-shm' \
-    -C "${HOME}" .t3 \
-    -C "${SQLITE_SNAP_DIR}" t3-sqlite-consistent/statev2.sqlite
-  rm -rf "${SQLITE_SNAP_DIR}"
+if [ "${NEED_UPLOAD_03}" -eq 1 ]; then
+  upload_archive "03-t3-userdata.tar.zst"
 fi
-
-# Restart T3 Code as soon as 01-03 are captured
-cleanup
 
 if [ "${MODE}" != "delta" ]; then
   DEV_ARGS=()
@@ -253,6 +302,36 @@ if [ "${MODE}" != "delta" ]; then
       [ -e "${HOME}/${p}" ] && PERS_ARGS+=("${p}")
     done
     [ "${#PERS_ARGS[@]}" -gt 0 ] && tar_and_upload "07-home-personal-and-misc.tar.zst" "${COMMON_EXCLUDES[@]}" -C "${HOME}" "${PERS_ARGS[@]}"
+  fi
+
+  if ! should_skip_archive "08-system-config-snapshot.tar.zst"; then
+    SYS_SNAP_DIR="${STAGE_DIR}/system-config-snap"
+    rm -rf "${SYS_SNAP_DIR}"
+    mkdir -p "${SYS_SNAP_DIR}/meta"
+    apt-mark showmanual > "${SYS_SNAP_DIR}/meta/apt-manual.txt" 2>/dev/null || true
+    apt-mark showhold > "${SYS_SNAP_DIR}/meta/apt-hold.txt" 2>/dev/null || true
+    dpkg --get-selections > "${SYS_SNAP_DIR}/meta/dpkg-selections.txt" 2>/dev/null || true
+    systemctl list-unit-files --state=enabled --no-pager > "${SYS_SNAP_DIR}/meta/systemd-enabled-system.txt" 2>/dev/null || true
+    systemctl --user list-unit-files --state=enabled --no-pager > "${SYS_SNAP_DIR}/meta/systemd-enabled-user.txt" 2>/dev/null || true
+    SYS_ARGS=(-C "${SYS_SNAP_DIR}" meta)
+    for p in \
+      etc/apt/sources.list \
+      etc/apt/sources.list.d \
+      etc/apt/apt.conf.d \
+      etc/ssh/sshd_config.d \
+      etc/sysctl.d \
+      etc/systemd/system \
+      etc/systemd/logind.conf.d \
+      etc/systemd/journald.conf.d \
+      etc/modprobe.d \
+      etc/gai.conf \
+      etc/ufw \
+      etc/agentic-startup; do
+      [ -e "/${p}" ] && SYS_ARGS+=(-C / "${p}")
+    done
+    build_archive "08-system-config-snapshot.tar.zst" "${SYS_ARGS[@]}"
+    upload_archive "08-system-config-snapshot.tar.zst"
+    rm -rf "${SYS_SNAP_DIR}"
   fi
 fi
 
