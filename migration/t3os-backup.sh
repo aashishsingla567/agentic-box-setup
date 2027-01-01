@@ -204,6 +204,13 @@ fi
   echo "BunVersion: $(bun -v 2>/dev/null || echo none)"
   echo "GoVersion: $(go version 2>/dev/null | awk '{print $3}' || echo none)"
   echo "TailscaleControlURL: ${TAILSCALE_CONTROL_URL:-default}"
+  if [ -n "${EXTRA_ROOT_DIRS:-}" ]; then
+    EXTRA_BASES=()
+    for extra in ${EXTRA_ROOT_DIRS}; do
+      [ -e "${extra}" ] && EXTRA_BASES+=("$(basename "${extra}")")
+    done
+    [ "${#EXTRA_BASES[@]}" -gt 0 ] && echo "ExtraRootNames: ${EXTRA_BASES[*]}"
+  fi
 } > "${MANIFEST_FILE}"
 
 # In delta modes, pull existing SHA256SUMS from Drive first and check that base backup exists for --delta
@@ -255,7 +262,7 @@ if [ -d "${HOME}/.t3" ] && ! should_skip_archive "03-t3-userdata.tar.zst"; then
 fi
 
 EXISTING_01=()
-for p in .ssh .gnupg .aws .config/gh .config/rclone .config/cli-proxy-api .config/environment.d/cliproxy.conf .config/tailnet-renew .local/share/cli-proxy-api .local/share/tailnet-renew cli-proxy-login-all.sh .npmrc .yarnrc .gitconfig .docker .pki; do
+for p in .ssh .gnupg .aws .config/gh .config/rclone .config/cli-proxy-api .config/devbox .config/environment.d/cliproxy.conf .config/tailnet-renew .local/share/cli-proxy-api .local/share/tailnet-renew cli-proxy-login-all.sh .npmrc .yarnrc .gitconfig .docker .pki; do
   [ -e "${HOME}/${p}" ] && EXISTING_01+=("${p}")
 done
 [ "${#EXISTING_01[@]}" -gt 0 ] && tar_and_upload "01-credentials-and-auth.tar.zst" -C "${HOME}" "${EXISTING_01[@]}"
@@ -321,12 +328,18 @@ if [ "${MODE}" != "delta" ]; then
       etc/ssh/sshd_config.d \
       etc/sysctl.d \
       etc/systemd/system \
+      etc/systemd/system.conf.d \
       etc/systemd/logind.conf.d \
       etc/systemd/journald.conf.d \
+      etc/tmpfiles.d \
+      etc/security/limits.d \
+      etc/NetworkManager/conf.d \
+      etc/sudoers.d \
       etc/modprobe.d \
       etc/gai.conf \
       etc/ufw \
-      etc/agentic-startup; do
+      etc/agentic-startup \
+      usr/local/sbin; do
       [ -e "/${p}" ] && SYS_ARGS+=(-C / "${p}")
     done
     build_archive "08-system-config-snapshot.tar.zst" "${SYS_ARGS[@]}"

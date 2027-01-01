@@ -14,6 +14,7 @@ ENROLL_TAILSCALE=0
 TAILSCALE_LOGIN_SERVER=""
 STAGE_DIR="${HOME}/.cache/devbox-restore-staging"
 SOURCE_USER=""
+EXTRA_ROOT_NAMES=""
 
 usage() {
   cat <<'EOF'
@@ -27,6 +28,7 @@ Options:
   --skip-runtimes                 Skip installing Node/pnpm/bun/uv/gh runtimes
   --enroll-tailscale              Run 'sudo tailscale up' using the control server from MANIFEST.txt
   --tailscale-login-server <url>  Explicit Tailscale control server URL (overrides MANIFEST.txt)
+  --extra-root-names "<names>"    Space-separated archive top-level names to restore to /<name>
   --source-user <name>            Original Linux username if different from current $USER
   --stage-dir <path>              Temporary staging directory (default: ~/.cache/devbox-restore-staging)
   --dry-run                       Download MANIFEST.txt & SHA256SUMS and print planned actions only
@@ -62,6 +64,10 @@ while [ $# -gt 0 ]; do
       ;;
     --tailscale-login-server)
       TAILSCALE_LOGIN_SERVER="${2:-}"
+      shift 2
+      ;;
+    --extra-root-names)
+      EXTRA_ROOT_NAMES="${2:-}"
       shift 2
       ;;
     --source-user)
@@ -134,9 +140,10 @@ REMOTE_NAME="${REMOTE_DIR%%:*}"
 
 ensure_base_tools() {
   local missing=()
-  for pkg in zstd sqlite3 unzip curl jq ripgrep fzf zsh; do
+  for pkg in zstd sqlite3 unzip curl jq ripgrep fzf zsh xvfb; do
     case "${pkg}" in
       ripgrep) command -v rg >/dev/null 2>&1 || missing+=("${pkg}") ;;
+      xvfb) command -v xvfb-run >/dev/null 2>&1 || missing+=("${pkg}") ;;
       *) command -v "${pkg}" >/dev/null 2>&1 || missing+=("${pkg}") ;;
     esac
   done
@@ -178,6 +185,7 @@ install_dev_runtimes() {
     nvm use default
     local node_bin
     node_bin="$(dirname "$(which node)")"
+    ln -sfn "$(dirname "${node_bin}")" "${NVM_DIR}/current"
     sudo ln -sf "${node_bin}/node" /usr/local/bin/node
     sudo ln -sf "${node_bin}/npm" /usr/local/bin/npm
     sudo ln -sf "${node_bin}/npx" /usr/local/bin/npx
@@ -292,8 +300,12 @@ MANIFEST_USER="$(awk '/^User:/ {print $2}' "${STAGE_DIR}/MANIFEST.txt" || true)"
 MANIFEST_NODE="$(awk '/^NodeVersion:/ {print $2}' "${STAGE_DIR}/MANIFEST.txt" || true)"
 MANIFEST_PNPM="$(awk '/^PnpmVersion:/ {print $2}' "${STAGE_DIR}/MANIFEST.txt" || true)"
 MANIFEST_TS_URL="$(awk '/^TailscaleControlURL:/ {print $2}' "${STAGE_DIR}/MANIFEST.txt" || true)"
+MANIFEST_EXTRA_ROOTS="$(sed -n 's/^ExtraRootNames: *//p' "${STAGE_DIR}/MANIFEST.txt" | head -n1 || true)"
 
 SOURCE_USER="${SOURCE_USER:-${MANIFEST_USER:-${CURRENT_USER}}}"
+if [ -z "${EXTRA_ROOT_NAMES}" ] && [ -n "${MANIFEST_EXTRA_ROOTS}" ]; then
+  EXTRA_ROOT_NAMES="${MANIFEST_EXTRA_ROOTS}"
+fi
 if [ -z "${TAILSCALE_LOGIN_SERVER}" ] && [ -n "${MANIFEST_TS_URL}" ] && [ "${MANIFEST_TS_URL}" != "default" ]; then
   TAILSCALE_LOGIN_SERVER="${MANIFEST_TS_URL}"
 fi

@@ -150,6 +150,7 @@ MANAGED_USER_SERVICES = {
     "cli-proxy-api.service",
     "cli-proxy-api-update.service",
     "cpa-soonest-reset.service",
+    "cpa-codex-cooldown-check.service",
     "t3code.service",
     "tailnet-renew.service",
     "agentic-health.service",

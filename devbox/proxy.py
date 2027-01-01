@@ -593,7 +593,7 @@ def _models_endpoint_healthy(port: int) -> tuple[bool, str]:
     headers = {"Authorization": f"Bearer {key}"} if key else {}
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/models", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=15) as resp:
+        with loopback_opener().open(req, timeout=15) as resp:
             if resp.status != 200:
                 return False, f"/v1/models returned HTTP {resp.status}"
             payload = json.load(resp)
